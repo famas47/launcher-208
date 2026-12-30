@@ -577,13 +577,15 @@ def main():
     pos = 8 + 12 * len(keys)
     with open(out, 'wb') as f:
         f.write(b'\0' * pos)
-        with mp.get_context('fork').Pool(os.cpu_count()) as pool:
-            for k, b, n in pool.imap(encode, keys, chunksize=32):
+        with mp.get_context('fork').Pool(os.cpu_count(), maxtasksperchild=6) as pool:  # processus renouvelés souvent : la mémoire reste stable
+            for k, b, n in pool.imap(encode, keys, chunksize=100):
                 f.write(b)
                 idx.append((k, pos, len(b)))
                 pos += len(b)
                 raw += n
                 big = max(big, n)
+                if len(idx) % 20000 == 0:
+                    log('  %d cases, %.0f Mo' % (len(idx), pos / 1e6))
         f.seek(0)
         f.write(b'L3D1' + struct.pack('<I', len(idx)))
         for k, p, n in idx:
