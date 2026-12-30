@@ -48,7 +48,7 @@ import java.util.Locale;
  *   trembler d'un demi-pixel.
  */
 final class MiniMap {
-    static final int VIEW_3D = 0, VIEW_FLAT = 1, VIEW_NORTH = 2;
+    static final int VIEW_3D = 0, VIEW_FLAT = 1, VIEW_NORTH = 2, VIEW_REAL = 3;
     static final String[] VIEW_NAMES = {"3D", "À plat", "Nord en haut"};
     /** Glissement (pixels) et rotation (degrés) faits par la carte graphique avant de redessiner la carte. */
     static final float MAX_SHIFT_PX = 16f, MAX_TURN = 4f;
@@ -68,6 +68,8 @@ final class MiniMap {
     private HeadingListener headingListener;
     private static boolean graphicsReady;
     private MapView mv;
+    private Drive3D three;      // vue 3D réelle (à la place de mv)
+    private final RouteCut cut3d = new RouteCut();
     private TileCache cache;
     private MapFile mapFile;
     private boolean attached; // vrai quand la carte est confiée à la vue (elle la fermera)
@@ -207,18 +209,9 @@ final class MiniMap {
             mv.setZoomLevelMin((byte) 12);
             mv.setZoomLevelMax((byte) 18);
             mv.getModel().mapViewPosition.setZoomLevel((byte) 16);
+            startGlide();
             LocationTracker loc = App.I.loc;
-            double lat = loc.lat != 0 ? loc.lat : P.lat(), lon = loc.lon != 0 ? loc.lon : P.lon();
-            mv.getModel().mapViewPosition.setCenter(new LatLong(lat, lon));
-            double nowMs = System.nanoTime() / 1e6;
-            if (shared != null && shared.ready() && nowMs - shared.time() < 15000) {
-                glide = shared; // mouvement en cours : on continue
-            } else {
-                glide = new Glide();
-                shared = glide;
-                // point de départ : la dernière position connue (la voiture s'y pose sans animation)
-                glide.onFix(nowMs, lat, lon, 0, true, loc.bearing, true, null, null);
-            }
+            mv.getModel().mapViewPosition.setCenter(new LatLong(glide.lat(), glide.lon()));
             // itinéraire après le mouvement : la ligne part tout de suite de la voiture (rien derrière elle,
             // même quand la carte est recréée en cours de route)
             syncRoute();
@@ -237,6 +230,71 @@ final class MiniMap {
         }
     }
 
+    /** Vue 3D réelle utilisable : choisie, téléchargée, et la carte n'est pas en pause (mode sans échec). */
+    static boolean real3d(Context c) { return P.view3d() && P.mapView() == VIEW_3D && Data3D.available(c) && !CrashLog.mapPaused(); }
+
+    /** Crée la vue 3D réelle, ou renvoie null si elle est impossible ici. */
+    Drive3D create3d(Context c, Drive3D.Listener l) {
+        view = VIEW_REAL;
+        try {
+            three = new Drive3D(c, l);
+            startGlide();
+            routeVersion = -1;
+            syncRoute();
+            startThread();
+            App.I.loc.addFix(fixListener);
+            statStart = System.nanoTime();
+            live = this;
+            error = "";
+            startAnimation();
+            return three;
+        } catch (Throwable t) {
+            error = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : " : " + t.getMessage());
+            lastError = error;
+            CrashLog.soft("vue 3D (création)", t);
+            destroy();
+            return null;
+        }
+    }
+
+    private boolean on() { return (mv != null || three != null) && !destroyed; }
+
+    /** Reprend le mouvement en cours, ou part de la dernière position connue. */
+    private void startGlide() {
+        LocationTracker loc = App.I.loc;
+        double lat = loc.lat != 0 ? loc.lat : P.lat(), lon = loc.lon != 0 ? loc.lon : P.lon();
+        double nowMs = System.nanoTime() / 1e6;
+        if (shared != null && shared.ready() && nowMs - shared.time() < 15000) {
+            glide = shared; // mouvement en cours : on continue
+        } else {
+            glide = new Glide();
+            shared = glide;
+            // point de départ : la dernière position connue (la voiture s'y pose sans animation)
+            glide.onFix(nowMs, lat, lon, 0, true, loc.bearing, true, null, null);
+        }
+    }
+
+    /** Une image de la vue 3D : la position affichée est confiée au fil de dessin. */
+    private void render3d() {
+        if (!glide.ready()) return;
+        Nav nav = App.I.nav;
+        Render3D.View v = new Render3D.View();
+        v.lat = glide.lat();
+        v.lon = glide.lon();
+        v.head = glide.heading();
+        v.mps = glide.speed();
+        v.timeMs = glide.time();
+        v.night = night();
+        v.street = App.I.loc.street;
+        if (nav.active && nav.version == routeVersion) {
+            cut3d.cut(v.lat, v.lon, v.head, nav.segment());
+            v.routeAlong = cut3d.cutAlong();
+            if (nav.next != null && !nav.arrived) v.turnM = nav.nextM;
+        }
+        three.show(v);
+        if (headingListener != null) headingListener.onHeading((float) v.head);
+    }
+
     void setHeadingListener(HeadingListener l) { headingListener = l; }
 
     float heading() { return (float) glide.heading(); }
@@ -249,7 +307,7 @@ final class MiniMap {
     private final LocationTracker.FixListener fixListener = new LocationTracker.FixListener() {
         @Override public void onFix(double monoMs, double lat, double lon, float mps, boolean measured, float bearing,
                                     boolean bearingOk, float accuracy) {
-            if (mv == null || destroyed || (lat == 0 && lon == 0)) return;
+            if (!on() || (lat == 0 && lon == 0)) return;
             fixes++;
             if (!P.mapSnap() || bgH == null) {
                 double[][] np = mps >= Glide.STOP_MPS ? App.I.nav.pathAhead(lat, lon, aheadM(mps)) : null;
@@ -304,7 +362,7 @@ final class MiniMap {
             }
             App.I.main.post(new Runnable() {
                 @Override public void run() {
-                    if (mv == null || destroyed) return;
+                    if (!on()) return;
                     try {
                         place(f, res, measured, bOk);
                     } catch (Throwable t) {
@@ -364,11 +422,21 @@ final class MiniMap {
 
     /** Dessine (ou enlève) l'itinéraire de la navigation en cours, s'il a changé. */
     void syncRoute() {
-        if (mv == null || routeLine == null) return;
+        if (three == null && (mv == null || routeLine == null)) return;
         Nav nav = App.I.nav;
         if (nav.version == routeVersion) return;
         routeVersion = nav.version;
         Router.Route r = nav.active ? nav.route : null;
+        if (three != null) {
+            cut3d.set(r);
+            if (r == null) { three.render().setRoute(null, null, null); three.render().setDest(null, 0, 0); }
+            else {
+                three.render().setRoute(r.lat, r.lon, r.cum);
+                three.render().setDest(nav.dest.name, nav.dest.lat, nav.dest.lon);
+            }
+            startAnimation();
+            return;
+        }
         routeLine.set(r);
         if (destDot != null) {
             mv.getLayerManager().getLayers().remove(destDot);
@@ -394,12 +462,12 @@ final class MiniMap {
     /** Distance depuis le départ où commence la ligne affichée (tests), -1 sans carte ou sans itinéraire. */
     static double routeCut() {
         MiniMap m = live;
-        return m == null || m.routeLine == null ? -1 : m.routeLine.cutAlong();
+        return m == null ? -1 : m.three != null ? m.cut3d.cutAlong() : m.routeLine == null ? -1 : m.routeLine.cutAlong();
     }
 
     /** Appelé chaque seconde par l'écran de conduite : zoom selon la vitesse, nom de la rue, et relance du mouvement. */
     void follow(double lat, double lon, float kmh) {
-        if (mv == null) return;
+        if (!on()) return;
         syncRoute();
         if (lat == 0 && lon == 0) return;
         // Zoom selon la vitesse, avec une marge pour ne pas changer sans arrêt autour de 50 ou 90 km/h
@@ -408,7 +476,7 @@ final class MiniMap {
         else if (z == 15 && kmh < 45) z = 16;
         else if (z == 15 && kmh > 97) z = 14;
         else if (z == 14 && kmh < 82) z = 15;
-        if (z != followZoom) {
+        if (z != followZoom && mv != null) {
             followZoom = z;
             try {
                 if (mv.getModel().mapViewPosition.getZoomLevel() != z) mv.getModel().mapViewPosition.setZoomLevel(z, true);
@@ -426,7 +494,7 @@ final class MiniMap {
     // ---------- Animation, au rythme de l'écran ----------
 
     private void startAnimation() {
-        if (animating || mv == null || destroyed) return;
+        if (animating || !on()) return;
         animating = true;
         lastFrameNs = 0;
         Choreographer.getInstance().postFrameCallback(frame);
@@ -446,13 +514,19 @@ final class MiniMap {
     };
 
     private void frameBody(Choreographer.FrameCallback self, long frameTimeNanos) {
-        if (mv == null || destroyed) { animating = false; return; }
+        if (!on()) { animating = false; return; }
         if (lastFrameNs != 0) {
             frames++;
             if (frameTimeNanos - lastFrameNs > 25_000_000L) slowFrames++;
         }
         lastFrameNs = frameTimeNanos;
         boolean busy = glide.step(frameTimeNanos / 1e6);
+        if (three != null) {
+            render3d();
+            if (busy || !three.calm()) Choreographer.getInstance().postFrameCallback(self);
+            else { animating = false; lastFrameNs = 0; }
+            return;
+        }
         boolean placed = render();
         if (busy || !placed || mv.getModel().mapViewPosition.animationInProgress()) {
             Choreographer.getInstance().postFrameCallback(self);
@@ -536,6 +610,7 @@ final class MiniMap {
     /** Mesures depuis l'ouverture de la carte (mode test). */
     String stats() {
         double s = Math.max(0.001, (System.nanoTime() - statStart) / 1e9);
+        if (three != null) return three.stats() + String.format(Locale.ROOT, " | écran %.0f/s, positions %d, collées %d", frames / s, fixes, snapped);
         return String.format(Locale.ROOT, "images %d (%.0f/s), lentes %d, redessins %d (%.1f/s), positions %d, collées %d",
                 frames, frames / s, slowFrames, redraws, redraws / s, fixes, snapped);
     }
@@ -672,6 +747,8 @@ final class MiniMap {
         try { Choreographer.getInstance().removeFrameCallback(frame); } catch (Throwable ignored) { }
         animating = false;
         // destroyAll() ferme aussi la carte et vide le cache des tuiles qui lui ont été confiés
+        try { if (three != null) three.close(); } catch (Throwable ignored) { }
+        three = null;
         try { if (mv != null) mv.destroyAll(); } catch (Throwable ignored) { }
         if (!attached) {
             try { if (cache != null) cache.destroy(); } catch (Throwable ignored) { }

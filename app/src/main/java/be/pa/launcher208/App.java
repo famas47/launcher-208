@@ -34,6 +34,7 @@ public class App extends Application {
     MapDl mapdl;
     Updater upd;
     final NavData navData = new NavData();
+    final Data3D data3d = new Data3D();
     final Nav nav = new Nav();
     volatile float simSpeed = -1; // mode test : vitesse simulée (-1 = non)
     final Speedo speedo = new Speedo(); // vitesse affichée, comme le compteur

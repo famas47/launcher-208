@@ -1,0 +1,234 @@
+package be.pa.launcher208;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
+import android.opengl.GLUtils;
+import android.os.SystemClock;
+
+import java.io.InputStream;
+import java.util.Locale;
+
+import javax.microedition.khronos.egl.EGL10;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.egl.EGLDisplay;
+import javax.microedition.khronos.opengles.GL10;
+
+/**
+ * La vue 3D à l'écran. Elle a sa propre surface, envoyée directement à l'écran par la puce graphique (le reste de
+ * l'interface n'est pas redessiné), et son propre fil de dessin : l'écran reste réactif même pendant une grosse image.
+ *
+ * Qualité automatique : si la puce ne tient pas une image fluide, on baisse d'un cran (ombres, puis finesse et
+ * distance), et le cran est retenu pour la fois suivante. Si même le minimum rame, l'appli revient à la carte normale.
+ */
+final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Render3D.TextMaker {
+    interface Listener {
+        void onFirstFrame();            // fil de l'écran
+        void onFailed(String why);      // fil de l'écran : revenir à la carte normale
+    }
+
+    /** Finesse de l'image pour chaque cran de qualité (1 = pixels de l'écran). */
+    private static final float[] SCALE = {1f, 0.85f, 0.70f, 0.55f};
+    static volatile String lastStats = "";
+
+    private final Render3D r = new Render3D();
+    private final Listener listener;
+    private int fullW, fullH;
+    private boolean first = true;
+    private volatile boolean dead;
+    private int level;
+    // mesure de la fluidité
+    private long lastNs, windowNs, startMs;
+    private int frames, slow, total, totalSlow, badWindows;
+    private volatile float fps;
+
+    Drive3D(Context c, Listener l) {
+        super(c);
+        listener = l;
+        level = P.level3d();
+        r.quality = level;
+        r.text = this;
+        setEGLContextClientVersion(2);
+        setEGLConfigChooser(new Chooser());
+        setPreserveEGLContextOnPause(true);
+        setRenderer(this);
+        setRenderMode(RENDERMODE_WHEN_DIRTY);
+        r.start(Data3D.file(c));
+    }
+
+    /** Anticrénelage 4x si la puce le propose, sinon la meilleure configuration sans. */
+    private static final class Chooser implements EGLConfigChooser {
+        @Override public EGLConfig chooseConfig(EGL10 egl, EGLDisplay d) {
+            for (int k = 0; k < 4; k++) {
+                int[] at = {EGL10.EGL_RENDERABLE_TYPE, 4, EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
+                        EGL10.EGL_DEPTH_SIZE, k < 3 ? 24 : 16, EGL10.EGL_STENCIL_SIZE, k < 2 ? 8 : 0,
+                        EGL10.EGL_SAMPLE_BUFFERS, k % 2 == 0 && k < 2 ? 1 : 0, EGL10.EGL_SAMPLES, k == 0 ? 4 : 0, EGL10.EGL_NONE};
+                EGLConfig[] cf = new EGLConfig[1];
+                int[] n = new int[1];
+                if (egl.eglChooseConfig(d, at, cf, 1, n) && n[0] > 0) return cf[0];
+            }
+            throw new IllegalArgumentException("puce graphique sans OpenGL ES 2");
+        }
+    }
+
+    Render3D render() { return r; }
+
+    /** Une nouvelle position à montrer (fil de l'écran, au rythme de l'écran). */
+    void show(Render3D.View v) {
+        r.view = v;
+        requestRender();
+    }
+
+    boolean calm() { return r.calm(); }
+
+    void close() {
+        dead = true;
+        lastStats = stats();
+        r.stop();
+    }
+
+    String stats() {
+        return String.format(Locale.ROOT, "3D : %.0f images/s, %d lentes sur %d, qualité %d, cases %d, triangles %d%s",
+                fps, totalSlow, total, level, r.loadedTiles, r.tris, r.error.isEmpty() ? "" : ", erreur " + r.error);
+    }
+
+    boolean ready() { return !first; }
+
+    // ---------- Fil de dessin ----------
+
+    @Override public void onSurfaceCreated(GL10 g, EGLConfig c) {
+        try {
+            r.init();
+            r.carTexture(carTexture());
+            startMs = SystemClock.uptimeMillis();
+        } catch (Throwable t) { fail(t); }
+    }
+
+    @Override public void onSurfaceChanged(GL10 g, int w, int h) {
+        r.size(w, h);
+        lastNs = 0;
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+        super.onSizeChanged(w, h, ow, oh);
+        fullW = w;
+        fullH = h;
+        scale();
+    }
+
+    private void scale() {
+        float s = SCALE[level];
+        if (fullW > 0 && s < 1) getHolder().setFixedSize(Math.round(fullW * s), Math.round(fullH * s));
+    }
+
+    @Override public void onDrawFrame(GL10 g) {
+        if (dead) return;
+        try {
+            if (!r.frame()) { GLES20.glClearColor(0.9f, 0.92f, 0.95f, 1); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT); return; }
+            if (!r.error.isEmpty()) { fail(new IllegalStateException(r.error)); return; }
+        } catch (Throwable t) { fail(t); return; }
+        if (first && (r.loadedTiles >= 2 || SystemClock.uptimeMillis() - startMs > 1500)) {
+            first = false;
+            post(new Runnable() { @Override public void run() { if (!dead) listener.onFirstFrame(); } });
+        }
+        measure();
+    }
+
+    private void fail(final Throwable t) {
+        if (dead) return;
+        dead = true;
+        CrashLog.soft("vue 3D", t);
+        final String why = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+        post(new Runnable() { @Override public void run() { listener.onFailed(why); } });
+    }
+
+    /** Fenêtres de 2 s : trop d'images lentes deux fois de suite, on baisse d'un cran. */
+    private void measure() {
+        long now = System.nanoTime();
+        long d = now - lastNs;
+        lastNs = now;
+        if (d > 400_000_000L) { frames = slow = 0; windowNs = now; return; } // on vient de repartir
+        frames++;
+        total++;
+        if (d > 25_000_000L) { slow++; totalSlow++; }
+        if (now - windowNs < 2_000_000_000L) return;
+        fps = frames * 1e9f / (now - windowNs);
+        boolean bad = frames > 10 && slow > frames * 0.30f;
+        frames = slow = 0;
+        windowNs = now;
+        if (SystemClock.uptimeMillis() - startMs < 3500 || auto == 0) return; // le démarrage n'est pas représentatif
+        badWindows = bad ? badWindows + 1 : 0;
+        if (badWindows < 2) return;
+        badWindows = 0;
+        if (level < 3) {
+            level++;
+            r.quality = level;
+            P.put(P.LEVEL_3D, level);
+            post(new Runnable() { @Override public void run() { if (!dead) scale(); } });
+        } else if (fps < 18) {
+            fail(new IllegalStateException(String.format(Locale.FRANCE, "trop lente ici (%.0f images par seconde)", fps)));
+        }
+    }
+
+    /** 0 : qualité fixe (tests sur l'émulateur, qui n'a pas de puce graphique). */
+    static volatile int auto = 1;
+
+    // ---------- Images ----------
+
+    private static int texture(Bitmap b, boolean mip) {
+        int[] t = new int[1];
+        GLES20.glGenTextures(1, t, 0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0]);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, mip ? GLES20.GL_LINEAR_MIPMAP_LINEAR : GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, b, 0);
+        if (mip) GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
+        b.recycle();
+        return t[0];
+    }
+
+    private int carTexture() {
+        InputStream in = null;
+        try {
+            in = getContext().getAssets().open("vue3d/voiture.webp");
+            Bitmap b = BitmapFactory.decodeStream(in);
+            return b == null ? 0 : texture(b, true);
+        } catch (Exception e) {
+            CrashLog.soft("vue 3D (voiture)", e);
+            return 0;
+        } finally {
+            if (in != null) try { in.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG), bp = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Petit panneau : le nom de la rue sur une pastille (rouge avec un point pour l'arrivée). */
+    @Override public int make(String s, int style, int[] size) {
+        float k = SCALE[level], px = U.f(style == T_DEST ? 16 : 15) * k;
+        if (s.length() > 30) s = s.substring(0, 29).trim() + "…";
+        tp.setTextSize(px);
+        tp.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tp.setColor(style == Render3D.T_DEST ? 0xFFFFFFFF : style == Render3D.T_NIGHT ? 0xFFE8EBF0 : 0xFF1B2027);
+        bp.setColor(style == Render3D.T_DEST ? 0xFFE5484D : style == Render3D.T_NIGHT ? 0xE6262B34 : 0xF0FFFFFF);
+        Paint.FontMetrics m = tp.getFontMetrics();
+        int w = (int) Math.ceil(tp.measureText(s) + px * 1.5f) + 2, h = (int) Math.ceil(m.descent - m.ascent + px * 0.5f) + 2;
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawRoundRect(new RectF(1, 1, w - 1, h - 1), h / 2f, h / 2f, bp);
+        c.drawText(s, px * 0.75f + 1, h / 2f - (m.ascent + m.descent) / 2, tp);
+        size[0] = w;
+        size[1] = h;
+        return texture(b, false);
+    }
+
+    private static final int T_DEST = Render3D.T_DEST;
+}

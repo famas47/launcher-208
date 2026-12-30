@@ -9,6 +9,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.mapsforge.map.android.view.MapView;
 
@@ -30,19 +31,23 @@ final class DriveScreen extends Screen {
     private NavViews.Sign sign;
     private ImageView playIcon;
     private boolean withMap, shown, mapPending;
+    private boolean real3d;                 // vue 3D réelle, sur tout le panneau du milieu
+    private View cover3d;                    // cache la surface tant que la première image n'est pas prête
+    private Drive3D view3d;
     private int lastSpeed = Integer.MIN_VALUE, radioPoll; // -1 = vitesse inconnue (tiret)
 
     DriveScreen(HomeActivity a) { super(a); }
 
     @Override View build() {
         withMap = P.minimap() && MiniMap.available(a);
+        real3d = withMap && MiniMap.real3d(a);
         LinearLayout row = U.row(a);
         row.setGravity(0);
         row.setBackgroundColor(Pal.bg);
         U.pad(row, 16, 16, 16, 16);
         row.addView(rail(), U.lp(U.s(104), U.M));
         row.addView(U.gap(a, 16, 1));
-        row.addView(withMap ? centerMap() : centerTiles(), U.lpW(1));
+        row.addView(real3d ? center3d() : withMap ? centerMap() : centerTiles(), U.lpW(1));
         row.addView(U.gap(a, 16, 1));
         row.addView(right(), U.lp(U.s(400), U.M));
         return row;
@@ -124,6 +129,18 @@ final class DriveScreen extends Screen {
         mapTrip = pill("", 15, 600);
         mapBox.addView(mapTrip, U.flm(U.WR, U.s(40), Gravity.BOTTOM | Gravity.LEFT, 14, 0, 0, 14));
         // Navigation en cours : destination, distance, durée, heure d'arrivée, et bouton pour arrêter
+        navBannerView();
+        mapBox.addView(navBanner, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 14, 14, 70, 0));
+        TextView osm = U.tv(a, "© OpenStreetMap", 11, Pal.text2, 400);
+        osm.setBackground(U.rr(Pal.night ? 0xD916181C : 0xD9FFFFFF, 6));
+        U.pad(osm, 7, 2, 7, 2);
+        mapBox.addView(osm, U.flm(U.WR, U.WR, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 10, 8));
+        c.addView(mapBox, U.lp(U.M, U.s(360)));
+        return c;
+    }
+
+    /** Navigation en cours : flèche, distance, rue, et bouton pour arrêter. */
+    private void navBannerView() {
         navBanner = U.row(a);
         navBanner.setGravity(Gravity.CENTER_VERTICAL);
         navBanner.setBackground(U.rr(Pal.night ? 0xF516181C : 0xF5FFFFFF, 20));
@@ -155,13 +172,108 @@ final class DriveScreen extends Screen {
         navBanner.setVisibility(View.GONE);
         navBanner.setMinimumWidth(U.s(400));
         ((LinearLayout.LayoutParams) nt.getLayoutParams()).weight = 1;
-        mapBox.addView(navBanner, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 14, 14, 70, 0));
-        TextView osm = U.tv(a, "© OpenStreetMap", 11, Pal.text2, 400);
-        osm.setBackground(U.rr(Pal.night ? 0xD916181C : 0xD9FFFFFF, 6));
+    }
+
+    // ---------- Centre avec la vue 3D réelle : elle occupe tout le panneau ----------
+    private View center3d() {
+        boolean n = MiniMap.night();
+        int fg = n ? 0xFFF2F3F5 : 0xFF0F1216, fg2 = n ? 0xFFB4BAC3 : 0xFF47505B;
+        mapBox = new FrameLayout(a);
+        final Widgets.RadialBg bg = new Widgets.RadialBg(Pal.c0, Pal.c1, Pal.c2, 28, 0.5f, 0.26f, 0.70f, 0.50f);
+        mapBox.setBackground(bg);
+        U.shadow(mapBox, 8);
+        // (la vue 3D se glisse ici, tout en dessous)
+        cover3d = new View(a);
+        cover3d.setBackground(new Widgets.RadialBg(Pal.c0, Pal.c1, Pal.c2, 28, 0.5f, 0.26f, 0.70f, 0.50f));
+        mapBox.addView(cover3d, new FrameLayout.LayoutParams(U.M, U.M));
+        // voile clair (ou sombre) derrière la vitesse : lisible même devant un immeuble
+        View veil = new View(a);
+        int c = n ? 0x10151E : 0xF1F5FA;
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xE6000000 | c, 0xB0000000 | c, c});
+        float rad = U.f(28);
+        g.setCornerRadii(new float[]{rad, rad, rad, rad, 0, 0, 0, 0});
+        veil.setBackground(g);
+        mapBox.addView(veil, U.flm(U.M, U.s(250), Gravity.TOP, 0, 0, 0, 0));
+        mapBox.addView(new Corners(a, U.f(28)), new FrameLayout.LayoutParams(U.M, U.M));
+        mapBox.addView(topBar(), U.flm(U.M, U.WR, Gravity.TOP, 24, 18, 24, 0));
+
+        LinearLayout sp = U.row(a);
+        sp.setGravity(Gravity.BOTTOM);
+        speed = U.tv(a, "0", 118, fg, 300);
+        U.spacing(speed, -5, 118);
+        speed.setFontFeatureSettings("tnum"); // chiffres de même largeur : le nombre ne bouge pas
+        sp.addView(speed);
+        sp.addView(U.tv(a, "km/h", 24, fg2, 500), U.lpm(U.WR, U.WR, 12, 0, 0, 0));
+        mapBox.addView(sp, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 26, 66, 0, 0));
+        sign = new NavViews.Sign(a);
+        sign.setVisibility(View.GONE);
+        mapBox.addView(sign, U.flm(U.s(82), U.s(82), Gravity.TOP | Gravity.RIGHT, 0, 88, 26, 0));
+        gpsMsg = U.tv(a, "", 17, n ? 0xFFF5A524 : 0xFFB45309, 700);
+        gpsMsg.setVisibility(View.GONE);
+        mapBox.addView(gpsMsg, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 28, 196, 0, 0));
+
+        LinearLayout bottom = U.col(a);
+        LinearLayout pills = U.row(a);
+        mapTrip = pill("", 15, 600);
+        pills.addView(mapTrip, U.lp(U.WR, U.s(40)));
+        mapStreet = pill("", 15, 600);
+        mapStreet.setMaxWidth(U.s(330));
+        pills.addView(mapStreet, U.lpm(U.WR, U.s(40), 10, 0, 0, 0));
+        bottom.addView(pills, U.lp(U.WR, U.s(40)));
+        navBannerView();
+        bottom.addView(navBanner, U.lpm(U.M, U.WR, 0, 10, 0, 0));
+        mapBox.addView(bottom, U.flm(U.M, U.WR, Gravity.BOTTOM, 16, 0, 16, 30));
+        TextView osm = U.tv(a, "© OpenStreetMap · EUBUCCO", 11, fg2, 400);
+        osm.setBackground(U.rr(n ? 0xB016181C : 0xB0FFFFFF, 6));
         U.pad(osm, 7, 2, 7, 2);
-        mapBox.addView(osm, U.flm(U.WR, U.WR, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 10, 8));
-        c.addView(mapBox, U.lp(U.M, U.s(360)));
-        return c;
+        mapBox.addView(osm, U.flm(U.WR, U.WR, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 18, 7));
+        return mapBox;
+    }
+
+    /** Coins arrondis au-dessus de la vue 3D (sa surface est toujours rectangulaire) : couleur du fond de l'écran. */
+    private static final class Corners extends View {
+        private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+        private final float r;
+        Corners(android.content.Context c, float r) { super(c); this.r = r; p.setColor(Pal.bg); }
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            path.reset();
+            path.setFillType(android.graphics.Path.FillType.EVEN_ODD);
+            path.addRect(0, 0, w, h, android.graphics.Path.Direction.CW);
+            path.addRoundRect(new android.graphics.RectF(0, 0, w, h), r, r, android.graphics.Path.Direction.CW);
+        }
+        @Override protected void onDraw(android.graphics.Canvas c) { c.drawPath(path, p); }
+    }
+
+    private void create3d() {
+        mini = new MiniMap();
+        final MiniMap mine = mini;
+        view3d = mini.create3d(a, new Drive3D.Listener() {
+            @Override public void onFirstFrame() {
+                if (mini != mine || cover3d == null) return;
+                cover3d.animate().alpha(0f).setDuration(220).start();
+                App.mark("conduite : vue 3D en place");
+            }
+
+            @Override public void onFailed(String why) {
+                if (mini != mine) return;
+                // cette puce graphique ne suit pas (ou fichier abîmé) : on revient à la carte normale, pour de bon
+                P.put(P.VIEW_3D, false);
+                App.I.data3d.status = "Désactivée : " + why;
+                Toast.makeText(a, "Vue 3D désactivée (" + why + ") : retour à la carte normale", Toast.LENGTH_LONG).show();
+                a.rebuildForSettings();
+            }
+        });
+        if (view3d == null) {
+            mini = null;
+            P.put(P.VIEW_3D, false);
+            mapBox.post(new Runnable() { @Override public void run() { a.rebuildForSettings(); } });
+            return;
+        }
+        mapBox.addView(view3d, 0, new FrameLayout.LayoutParams(U.M, U.M));
+        LocationTracker l = App.I.loc;
+        mini.follow(l.lat, l.lon, App.I.speed());
     }
 
     private TextView pill(String t, float size, int weight) {
@@ -443,6 +555,7 @@ final class DriveScreen extends Screen {
             mapPending = false;
             if (!shown || mini != null || mapBox == null) return;
             App.mark("conduite : création de la carte");
+            if (real3d) { create3d(); return; }
             mini = new MiniMap();
             int view = P.mapView();
             boolean night = MiniMap.night();
@@ -535,7 +648,11 @@ final class DriveScreen extends Screen {
         if (mini != null) {
             mini.destroy();
             mini = null;
-            if (mapBox != null) {
+            if (view3d != null) {
+                if (mapBox != null) mapBox.removeView(view3d);
+                view3d = null;
+                if (cover3d != null) { cover3d.animate().cancel(); cover3d.setAlpha(1f); }
+            } else if (mapBox != null) {
                 // Enlève la carte, la voiture ou la flèche (on garde les étiquettes)
                 while (mapBox.getChildCount() > 6) mapBox.removeViewAt(0);
                 if (north != null) north.setRotation(0);

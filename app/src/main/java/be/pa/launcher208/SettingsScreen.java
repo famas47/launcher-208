@@ -9,7 +9,7 @@ import android.widget.TextView;
 /** Réglages du launcher (les réglages de l'autoradio restent dans ses écrans d'origine). */
 final class SettingsScreen extends Screen {
     private TextView phoneVal, cpApp, radioApp, musicApp, phoneApp, camApp, retVal, afterVal, kmhVal, odoVal, volVal, clockVal, nightRange, mapStatus, updStatus, version;
-    private TextView mapBtn, updBtn, navStatus, navBtn, offsetVal, soundVal;
+    private TextView mapBtn, updBtn, navStatus, navBtn, v3dStatus, v3dBtn, offsetVal, soundVal;
     private View nightRangeRow;
 
     SettingsScreen(HomeActivity a) { super(a); }
@@ -152,7 +152,7 @@ final class SettingsScreen extends Screen {
         version = U.tv(a, "", 13, Pal.text, 500);
         s.addView(version, U.lpm(U.WR, U.WR, 0, 4, 0, 0));
         TextView cred = U.tvMulti(a, "Modèle 3D « Peugeot 208 2017 » par luizantonix, licence CC BY-NC-SA · "
-                + "Carte et navigation © les contributeurs d'OpenStreetMap (ODbL) · Moteur de carte Mapsforge (LGPL) · Météo Open-Meteo"
+                + "Carte et navigation © les contributeurs d'OpenStreetMap (ODbL) · Bâtiments 3D : EUBUCCO v0.2 (ODbL), données officielles de Flandre, Wallonie et Bruxelles · Moteur de carte Mapsforge (LGPL) · Météo Open-Meteo"
                 + " · Voix du guidage « Siwis » (Piper, base SIWIS, CC BY 4.0)", 12, Pal.text2, 400, 5);
         s.addView(cred, U.lpm(U.M, U.WR, 0, 4, 0, 8));
         updStatus = U.tvMulti(a, "", 12, Pal.text2, 400, 2);
@@ -256,6 +256,29 @@ final class SettingsScreen extends Screen {
         }), U.lp(U.WR, U.s(42)));
         s.addView(mb, U.lpm(U.WR, U.WR, 0, 0, 0, 10));
 
+        s = section(c2, "Vue 3D (Belgique)");
+        v3dStatus = U.tvMulti(a, "", 13, Pal.text2, 400, 4);
+        s.addView(v3dStatus, U.lpm(U.M, U.WR, 0, 6, 0, 10));
+        v3dBtn = actionBtn("Télécharger (Wi-Fi)", Pal.BLUE, Pal.WHITE, new Runnable() {
+            @Override public void run() {
+                Data3D d = App.I.data3d;
+                if (d.running) { d.cancel(); return; }
+                if (!Weather.online(a)) {
+                    android.widget.Toast.makeText(a, "Pas d'Internet : connecte l'autoradio au Wi-Fi d'abord", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                d.download(a);
+            }
+        });
+        s.addView(v3dBtn, U.lpm(U.WR, U.s(42), 0, 0, 0, 10));
+        add(s, row("Utiliser la vue 3D", "Routes et vrais bâtiments en relief, en mode conduite", new Widgets.Toggle(a, P.view3d(), new Widgets.BoolCb() {
+            @Override public void on(boolean v) {
+                P.put(P.VIEW_3D, v);
+                P.put(P.LEVEL_3D, 0); // on réessaie la plus belle qualité
+                refresh();
+            }
+        })), false);
+
         s = section(c2, "Navigation (Belgique)");
         navStatus = U.tvMulti(a, "", 13, Pal.text2, 400, 3);
         s.addView(navStatus, U.lpm(U.M, U.WR, 0, 6, 0, 10));
@@ -329,6 +352,9 @@ final class SettingsScreen extends Screen {
         c2.addView(orig, U.lpm(U.M, U.WR, 0, 0, 0, 12));
 
         App.I.mapdl.onProgress = new Runnable() {
+            @Override public void run() { refresh(); }
+        };
+        App.I.data3d.onProgress = new Runnable() {
             @Override public void run() { refresh(); }
         };
         App.I.navData.onProgress = new Runnable() {
@@ -523,6 +549,22 @@ final class SettingsScreen extends Screen {
             navBtn.setText("Télécharger (Wi-Fi)");
         }
 
+        Data3D td = App.I.data3d;
+        if (td.running) {
+            String pr = td.total > 0 ? (td.done * 100 / td.total) + " % · " + (td.done >> 20) + " / " + (td.total >> 20) + " Mo" : (td.done >> 20) + " Mo";
+            v3dStatus.setText(td.status + " " + pr);
+            v3dBtn.setText("Arrêter");
+        } else if (Data3D.available(a)) {
+            v3dStatus.setText("Installée (" + (Data3D.file(a).length() >> 20) + " Mo). "
+                    + (P.view3d() && P.mapView() != MiniMap.VIEW_3D ? "Choisis « Vue de la carte : 3D » pour la voir."
+                    : td.status.isEmpty() || td.status.equals("Prêt") ? "Tu peux la retélécharger pour la mettre à jour." : td.status));
+            v3dBtn.setText("Mettre à jour (Wi-Fi)");
+        } else {
+            v3dStatus.setText(td.status.isEmpty() ? "Les routes et les vrais bâtiments de Belgique en 3D autour de ta voiture. À télécharger une fois, en Wi-Fi."
+                    : td.status);
+            v3dBtn.setText("Télécharger (Wi-Fi)");
+        }
+
         Updater u = App.I.upd;
         version.setText("Launcher 208 · version " + Updater.current());
         updStatus.setText(u.percent >= 0 ? u.status + " " + u.percent + " %" : u.status.isEmpty() ? "Touche « Mise à jour » pour vérifier sur GitHub." : u.status);
@@ -532,6 +574,7 @@ final class SettingsScreen extends Screen {
     @Override void destroy() {
         App.I.mapdl.onProgress = null;
         App.I.navData.onProgress = null;
+        App.I.data3d.onProgress = null;
         App.I.upd.onChange = null;
     }
 }

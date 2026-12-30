@@ -543,6 +543,10 @@ public class HomeActivity extends Activity {
         if (i.hasExtra("test_nav_demarrer") && navSearch != null) navSearch.testStart();
         if (i.hasExtra("test_nav_ouvrir")) openNav();
         if (i.hasExtra("test_nav_arreter")) App.I.nav.stop();
+        if (i.hasExtra("test_3d_fixe")) Drive3D.auto = i.getIntExtra("test_3d_fixe", 1) == 1 ? 0 : 1;
+        if (i.hasExtra("test_3d_cran")) P.put(P.LEVEL_3D, i.getIntExtra("test_3d_cran", 0));
+        if (i.hasExtra("test_3d")) { P.put(P.VIEW_3D, i.getIntExtra("test_3d", 1) == 1); rebuildForSettings(); }
+        if (i.hasExtra("test_3d_telecharger")) App.I.data3d.download(this);
         if (i.hasExtra("test_nav_telecharger")) App.I.navData.download(this);
         if (i.hasExtra("test_plantage")) {
             int k = i.getIntExtra("test_plantage", 1);
@@ -591,6 +595,7 @@ public class HomeActivity extends Activity {
                     + " | bt=" + (BtPower.present(this) ? (BtPower.isOn(this) ? "on" : "off") : "absent") + " btlast=" + BtPower.last
                     + " | cp_action=" + PhoneWatch.lastAction + " | cap=" + Math.round(App.I.loc.bearing)
                     + " | gps_hz=" + String.format(java.util.Locale.ROOT, "%.1f", App.I.loc.fixRate()) + " | carte_stats=" + MiniMap.statsNow()
+                    + " | vue3d=" + (MiniMap.real3d(this) ? "oui" : "non") + " cran=" + P.level3d() + " dl3d=" + App.I.data3d.status + " " + (App.I.data3d.done >> 20) + "/" + (App.I.data3d.total >> 20) + (App.I.data3d.running ? " (en cours)" : "")
                     + " | nav=" + (App.I.nav.active ? App.I.nav.dest.name + " reste " + Math.round(App.I.nav.remainingM) + " m "
                     + Math.round(App.I.nav.remainingS) + " s etat=" + App.I.nav.state + " prochaine=" + (App.I.nav.next == null ? "-" : App.I.nav.next.action
                     + " dans " + Math.round(App.I.nav.nextM) + " m") + " recalculs=" + App.I.nav.reroutes : "non") + " | nav_donnees=" + NavData.available(this)

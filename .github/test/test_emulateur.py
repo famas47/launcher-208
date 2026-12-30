@@ -904,6 +904,140 @@ adb('shell settings put global auto_time 1')
 log('  date remise :', adb('shell date').strip())
 time.sleep(2)
 
+# ---------- Vue 3D réelle ----------
+V3D = 'belgique-3d.bin'
+if os.path.exists(V3D):
+    log('\n--- Vue 3D (bâtiments de Belgique) ---')
+    phase('vue 3D')
+    d = '/sdcard/Android/data/%s/files' % PKG
+    p3 = pid()
+    hook(vitesse=-1)
+    # téléchargement depuis l'appli, comme dans la voiture
+    hook(**{'3d_fixe': 1, '3d_telecharger': 1})
+    t0 = time.time()
+    e = ''
+    while time.time() - t0 < 420:
+        time.sleep(6)
+        hook(etat=1)
+        time.sleep(1.5)
+        l_ = re.findall(r'etat (.*)', adb('logcat -d -s Test208:I'))
+        e = l_[-1] if l_ else ''
+        if 'dl3d=Prêt' in e or 'dl3d=Interrompu' in e:
+            break
+    m = re.search(r'dl3d=([^|]*)', e)
+    log('  téléchargement depuis l\'appli : %s (%.0f s)' % (m.group(1).strip() if m else '?', time.time() - t0))
+    if 'dl3d=Prêt' not in e:
+        log('  copié :', last(adb('push %s %s/%s' % (V3D, d, V3D), 600)))
+    hook(ecran=2)
+    shot('50-3d-reglages', 2)
+    hook(ecran=0)
+    hook(**{'3d': 1, 'theme': 1})
+    time.sleep(2)
+
+    def stats3d(label):
+        hook(etat=1)
+        time.sleep(1.5)
+        l_ = re.findall(r'etat (.*)', adb('logcat -d -s Test208:I'))
+        m = re.search(r'carte_stats=([^|]*\|[^|]*)', l_[-1]) if l_ else None
+        v = re.search(r'vue3d=([^|]*)', l_[-1]) if l_ else None
+        log('  %s : %s · %s' % (label, m.group(1).strip() if m else '?', v.group(1).strip() if v else '?'))
+
+    for nom, la, lo in (('mons', 50.4542, 3.9517), ('bruxelles', 50.8467, 4.3525), ('gand', 51.0536, 3.7253), ('anvers', 51.2177, 4.4003), ('liege', 50.6401, 5.5717), ('namur', 50.4669, 4.8675)):
+        adb('emu geo fix %.4f %.4f' % (lo, la))
+        time.sleep(4)
+        hook(vitesse=30)
+        shot('51-3d-' + nom, 7)
+        stats3d(nom)
+        hook(vitesse=-1)
+        time.sleep(1.5)
+    adb('emu geo fix 3.9517 50.4542')
+    time.sleep(3)
+    # navigation et trajet simulé en 3D, jour puis nuit
+    for nuit in (0, 1):
+        hook(theme=2 if nuit else 1)
+        time.sleep(2)
+        hook(nav_chercher='gare de mons' if nuit else 'hopital mons')
+        time.sleep(3)
+        hook(nav_choisir=0)
+        time.sleep(5)
+        hook(nav_demarrer=1)
+        time.sleep(3)
+        avant = len(re.findall(r'simu (?:fin|arrêté|remplacé)', adb('logcat -d -s Test208:I')))
+        hook(simu=1)
+        rec = None if nuit else subprocess.Popen('adb shell screenrecord --time-limit 25 --bit-rate 8000000 /sdcard/simu3d.mp4', shell=True,
+                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        t0 = time.time()
+        n = 0
+        while time.time() - t0 < 200:
+            time.sleep(2)
+            if n < 4 and time.time() - t0 > 10 + n * 12:
+                shot('52-3d-trajet-%s-%d' % ('nuit' if nuit else 'jour', n + 1), 0)
+                n += 1
+                if n == 3:
+                    stats3d('en route')
+            m = re.findall(r'(simu (?:fin|arrêté|remplacé).*)', adb('logcat -d -s Test208:I'))
+            if len(m) > avant:
+                log('  ' + m[-1][:420])
+                break
+        if rec:
+            try:
+                rec.wait(timeout=40)
+            except Exception:
+                rec.kill()
+            time.sleep(2)
+            adb('pull /sdcard/simu3d.mp4 "%s"' % os.path.join(OUT, 'simu-3d-reelle.mp4'), 120)
+        hook(nav_arreter=1)
+        hook(vitesse=-1)
+        time.sleep(1)
+    hook(theme=1)
+    # crans de qualité plus bas
+    for cran in (1, 3):
+        hook(**{'3d_cran': cran, '3d': 1})
+        time.sleep(1)
+        hook(vitesse=40)
+        shot('53-3d-cran-%d' % cran, 6)
+        stats3d('cran %d' % cran)
+        hook(vitesse=-1)
+        time.sleep(1)
+    hook(**{'3d_cran': 0, '3d': 1})
+    # mémoire : 12 ouvertures et fermetures
+    m0 = memory('avant 12 ouvertures de la vue 3D')
+    for k in range(12):
+        hook(vitesse=50); time.sleep(3)
+        hook(vitesse=-1); time.sleep(1.2)
+    m1 = memory('après 12 ouvertures de la vue 3D')
+    if min(m0, m1) > 0:
+        log('  évolution : %+d Mo' % (m1 - m0))
+    # hors de Belgique, puis fichier abîmé : jamais de plantage, retour à la carte normale
+    adb('emu geo fix 2.3522 48.8566')
+    time.sleep(4)
+    hook(vitesse=50)
+    shot('54-3d-hors-belgique', 5)
+    hook(vitesse=-1)
+    adb('emu geo fix 3.9517 50.4542')
+    time.sleep(2)
+    adb('shell "mv %s/%s %s/garde.bin; dd if=/dev/urandom of=%s/%s bs=1024 count=300 2>/dev/null"' % (d, V3D, d, d, V3D))
+    hook(vitesse=50)
+    shot('55-3d-fichier-abime', 6)
+    e = etat('fichier 3D abîmé')
+    log('  fichier abîmé :', 'retour à la carte normale' if 'vue3d=non' in e else 'TOUJOURS EN 3D')
+    hook(vitesse=-1)
+    adb('shell mv %s/garde.bin %s/%s' % (d, d, V3D))
+    hook(**{'3d': 1})
+    log('  processus après la vue 3D :', 'le même (pas de plantage)' if pid() == p3 else 'CHANGÉ (PLANTAGE)')
+    # ce que fait la qualité automatique quand la puce est trop lente (l'émulateur n'en a pas)
+    hook(**{'3d_fixe': 0})
+    hook(simu=1)
+    time.sleep(45)
+    stats3d('qualité automatique sur une puce très lente')
+    shot('56-3d-automatique', 1)
+    hook(simu_stop=1)
+    hook(vitesse=-1)
+    hook(**{'3d_fixe': 1, '3d_cran': 0, '3d': 1})
+    time.sleep(1)
+else:
+    log('\n--- Vue 3D : données absentes, test sauté ---')
+
 # ---------- Solidité : GPS absurde, GPS coupé, erreurs, plantages volontaires, mode sans échec ----------
 log('\n--- Solidité ---')
 phase('solidité')

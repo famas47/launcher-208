@@ -325,6 +325,14 @@ final class TestScreen extends Screen {
                 return st.isEmpty() ? "pas encore affichée depuis l'allumage" : st;
             }
         }, null, null);
+        check(s, "Vue 3D", new Status() {
+            @Override public String get() {
+                if (!Data3D.available(a)) return "Non téléchargée (Réglages → Vue 3D)";
+                String st = Drive3D.lastStats;
+                return (MiniMap.real3d(a) ? "OK, " : "Pas utilisée, ") + (Data3D.file(a).length() >> 20) + " Mo · cran de qualité " + P.level3d()
+                        + " (0 = la plus belle)" + (st.isEmpty() ? "" : " · " + st);
+            }
+        }, null, null, 4);
         check(s, "Contact mis", new Status() {
             @Override public String get() {
                 int am = P.driveAfter();

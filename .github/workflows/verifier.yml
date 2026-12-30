@@ -98,6 +98,7 @@ jobs:
           for f in belgique-routes.bin belgique-adresses.bin; do
             curl -fsSL --retry 3 -o "$f" "https://github.com/${{ github.repository }}/releases/download/nav-donnees/$f" || true
           done
+          curl -fsSL --retry 3 -o belgique-3d.bin "https://github.com/${{ github.repository }}/releases/download/vue3d-donnees/belgique-3d.bin" || true
           ls -l belgique-*.bin || true
 
       - name: Activer l'accélération de l'émulateur (KVM)

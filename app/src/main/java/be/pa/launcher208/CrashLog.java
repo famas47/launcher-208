@@ -120,7 +120,8 @@ final class CrashLog {
         int d = s.indexOf('$');
         if (d > 0) s = s.substring(0, d);
         switch (s) {
-            case "MiniMap": case "Glide": case "RoadSnap": case "RouteLayer": case "MapDl":
+            case "MiniMap": case "Glide": case "RoadSnap": case "RouteLayer": case "RouteCut": case "MapDl":
+            case "Drive3D": case "Render3D": case "World3D": case "Data3D":
                 return AREA_MAP;
             case "Nav": case "NavData": case "NavGraph": case "NavFile": case "Router": case "Guide":
             case "AddrIndex": case "NavSearch": case "NavVoice": case "NavViews":
