@@ -3,18 +3,19 @@ package be.pa.launcher208;
 /**
  * Mouvement de la voiture affichée sur la carte, image par image, entre deux positions GPS.
  *
- * Le GPS ne donne qu'une position par seconde (parfois plus). Entre deux positions, la voiture affichée
- * continue d'avancer à la vitesse mesurée, le long de la route si elle est connue (elle suit alors les
- * virages), sinon tout droit dans la direction du GPS. Quand une nouvelle position arrive et que la
- * prévision était un peu fausse, la voiture ne saute pas : elle rattrape l'écart en douceur, comme
- * un ressort bien amorti. Sa vitesse change donc progressivement, sans à-coup, et elle ne recule jamais.
- * À l'arrêt, elle reste immobile malgré le petit « bougé » du GPS.
+ * Le GPS ne donne qu'une position par seconde (parfois plus). Entre deux positions, la voiture affichée roule
+ * comme une vraie : elle avance le long de la route (adoucie : pas d'angle), à la vitesse mesurée, en continuant
+ * l'accélération ou le freinage en cours. Quand une nouvelle position montre que la prévision était un peu
+ * fausse, l'écart est rattrapé en douceur : position, vitesse ET accélération changent toujours de façon continue
+ * (jamais d'à-coup), et la voiture ne recule jamais. À l'arrêt, elle reste immobile malgré le « bougé » du GPS.
  *
- * Aucun lien avec Android : la logique est vérifiée par les tests sur ordinateur.
+ * L'état affiché est : une distance s le long de la route, plus un petit décalage (ox, oy) qui s'efface, plus un
+ * cap. Aucun lien avec Android : la logique est vérifiée par les tests sur ordinateur (Fuzz, Mouvement).
+ * Appelé par le fil de l'écran (positions) et le fil de dessin (images) : toutes les méthodes sont synchronisées.
  */
 final class Glide {
-    /** Raideur des ressorts (1/s) : plus grand = rattrape plus vite, plus petit = plus doux. */
-    static final double W_POS = 2.0, W_HEAD = 3.0;
+    /** Vitesse de rattrapage (1/s) : le long de la route (selon l'écart à rattraper), de côté, et pour le cap. */
+    static final double W_POS = 1.7, W_MIN = 1.0, W_SIDE = 1.8, W_HEAD = 3.0;
     /** Au-delà de ce délai sans nouvelle position, la voiture s'arrête (route devant inconnue)… */
     static final double MAX_AGE = 2.0;
     /**
@@ -38,68 +39,88 @@ final class Glide {
     /** À l'arrêt, une position plus loin que ça (m) déplace quand même la voiture. */
     static final double HOLD_M = 12;
     /** Part de chaque nouvelle position GPS gardée (le reste vient de la prévision), pour une position par seconde. */
-    static final double ALPHA = 0.35, ALPHA_SIDE = 0.6, BETA = 0.1, GAMMA = 0.5;
+    static final double ALPHA = 0.35, ALPHA_MEASURED = 0.15, ALPHA_SIDE = 0.5, BETA = 0.1, GAMMA = 0.5;
+    /** Accélération (m/s²) : la plus forte crue, la durée (s) pendant laquelle elle continue, le freinage d'arrêt. */
+    static final double A_MAX = 3.5, A_AGE = 1.1, A_STOP = 2.2;
+    /** Route adoucie : un point par mètre, moyenne sur ± 2 x SMOOTH m ; longueur gardée derrière la voiture. */
+    private static final int SMOOTH = 5, BEHIND = 60, MAX_LEN = 900;
 
     // Repère local en mètres autour d'une origine : x vers l'est, y vers le nord.
     private double lat0 = Double.NaN, lon0, kx = 1, ky = 110540.0;
 
     // Dernière position reçue
     private boolean hasFix;
-    private double fixMs;
-    private double fx, fy, fv;         // position (collée à la route si possible) et vitesse (m/s)
-    private double dx0 = 0, dy0 = 1;   // direction de la marche (unitaire) au point reçu
-    private double s0;                 // la position estimée, le long de la route prévue (m depuis son début)
-    private double[] px, py, cum;      // route devant la voiture, depuis la position reçue (null si inconnue)
+    private double fixMs, prevV, prevVMs = Double.NaN;
+    private double fv, fa;             // vitesse (m/s) et accélération (m/s²) mesurées
+    private double s0;                 // la position estimée au moment de la mesure, le long de la route
+    private double turn;               // sans route connue : virage en cours (rad/m), d'après le cap du GPS
+    private double lastBearing = Double.NaN, lastBearingMs;
+    private double[] px, py, cum;      // route devant la voiture telle que reçue (null si inconnue)
     private boolean holding;           // à l'arrêt
     private boolean tunnelOk;          // si le GPS se tait, la voiture peut continuer le long de la route
-    private double pathLeft;           // longueur de route connue devant la position reçue (m)
-    private double hx, hy;             // point d'arrêt
+    private double pathLeft;           // longueur de route connue devant la position estimée (m)
+
+    // Route suivie : ligne brute (avec un bout derrière la voiture), puis la même adoucie, un point par mètre
+    private double[] rx, ry;           // brute (null si la route est inconnue : arc de cercle)
+    private double[] qx, qy, qc;       // adoucie, et distance depuis son début
+    private int pre;                   // points ajoutés avant le début de la ligne brute
+    private double shift = Double.NaN; // même route qu'avant : de combien les distances ont changé (sinon NaN)
 
     // Ce qui est affiché
     private boolean init;
     private double lastMs;
-    private double x, y, vx, vy;       // position et vitesse affichées
+    private double s, v, a;            // distance le long de la route adoucie, vitesse, accélération
+    private double ox, oy, ovx, ovy, oax, oay; // décalage par rapport à la route (m, m/s, m/s²), qui s'efface
+    private double w = W_POS, wo = W_SIDE;
+    private double x, y, vx, vy, ax, ay; // position, vitesse et accélération affichées (d'après ce qui précède)
     private double h, hv;              // cap affiché (degrés, 0 = nord, sens horaire) et vitesse de rotation (°/s)
 
-    private final double[] tmp = new double[4];
+    private final double[] tmp = new double[4], ref = new double[3], e3 = new double[3];
 
-    boolean ready() { return init; }
+    synchronized boolean ready() { return init; }
 
-    double lat() { return lat0 + y / ky; }
+    synchronized double lat() { return lat0 + y / ky; }
 
-    double lon() { return lon0 + x / kx; }
+    synchronized double lon() { return lon0 + x / kx; }
 
-    double heading() { return h; }
+    synchronized double heading() { return h; }
 
     /** Moment (ms) de la position affichée. */
-    double time() { return lastMs; }
+    synchronized double time() { return lastMs; }
 
-    /** Vitesse affichée (m/s), pour les tests. */
-    double speed() { return Math.sqrt(vx * vx + vy * vy); }
+    /** Vitesse affichée (m/s). */
+    synchronized double speed() { return Math.sqrt(vx * vx + vy * vy); }
 
-    double x() { return x; }
+    synchronized double x() { return x; }
 
-    double y() { return y; }
+    synchronized double y() { return y; }
 
-    boolean holding() { return holding; }
+    synchronized boolean holding() { return holding; }
+
+    /** Position, cap, vitesse et moment affichés, pris ensemble : lat, lon, cap, m/s, ms. */
+    synchronized boolean read(double[] out) {
+        if (!init) return false;
+        out[0] = lat(); out[1] = lon(); out[2] = h; out[3] = speed(); out[4] = lastMs;
+        return true;
+    }
 
     /** Coordonnées locales (m) d'un point, dans le repère de ce mouvement. */
-    double toX(double lon) { return (lon - lon0) * kx; }
+    synchronized double toX(double lon) { return (lon - lon0) * kx; }
 
-    double toY(double lat) { return (lat - lat0) * ky; }
+    synchronized double toY(double lat) { return (lat - lat0) * ky; }
 
     /** Nouveau repère centré ici ; ce qui est affiché reste exactement au même endroit. */
     private void origin(double lat, double lon) {
-        boolean had = !Double.isNaN(lat0);
-        double la = had ? lat() : lat, lo = had ? lon() : lon;
-        double hLat = had ? lat0 + hy / ky : lat, hLon = had ? lon0 + hx / kx : lon;
+        double olat = lat0, olon = lon0, okx = kx;
         lat0 = lat;
         lon0 = lon;
         kx = 111320.0 * Math.cos(Math.toRadians(lat));
-        x = (lo - lon0) * kx;
-        y = (la - lat0) * ky;
-        hx = (hLon - lon0) * kx;
-        hy = (hLat - lat0) * ky;
+        if (Double.isNaN(olat)) return;
+        double fx = kx / okx, dx = (olon - lon0) * kx, dy = (olat - lat0) * ky;
+        x = x * fx + dx;
+        y += dy;
+        for (double[] q : new double[][]{rx, qx}) if (q != null) for (int i = 0; i < q.length; i++) q[i] = q[i] * fx + dx;
+        for (double[] q : new double[][]{ry, qy}) if (q != null) for (int i = 0; i < q.length; i++) q[i] += dy;
     }
 
     /**
@@ -120,119 +141,329 @@ final class Glide {
      * @param onRoute vrai si la route devant est l'itinéraire de la navigation (la voiture va vraiment par là) ;
      *                faux si c'est seulement la route la plus droite devant elle (elle peut tourner au carrefour)
      */
-    void onFix(double ms, double lat, double lon, double mps, boolean measured, double bearing, boolean bearingOk,
-               double[] pathLat, double[] pathLon, boolean onRoute) {
+    synchronized void onFix(double ms, double lat, double lon, double mps, boolean measured, double bearing, boolean bearingOk,
+                            double[] pathLat, double[] pathLon, boolean onRoute) {
+        if (!ok(ms) || !ok(lat) || !ok(lon)) return;
+        mps = ok(mps) ? Math.max(0, Math.min(90, mps)) : 0;
+        if (!ok(bearing)) { bearing = 0; bearingOk = false; }
         if (Double.isNaN(lat0) || Math.abs(lat - lat0) > 0.05 || Math.abs(lon - lon0) > 0.07) origin(lat, lon);
-        // 1. Où la voiture devrait être maintenant, d'après les positions précédentes
-        double dtFix = (ms - fixMs) / 1000.0;
-        boolean pred = hasFix && !holding && fv >= STOP_MPS && dtFix > 0.02 && dtFix < 3;
-        double prx = 0, pry = 0, pdx = dx0, pdy = dy0;
-        if (pred) {
-            at(s0 + dist(dtFix), tmp);
-            prx = tmp[0];
-            pry = tmp[1];
-            pdx = tmp[2];
-            pdy = tmp[3];
-        }
-        // 2. La nouvelle position (et la route devant, si elle est connue)
         double mx = (lon - lon0) * kx, my = (lat - lat0) * ky;
+        double dtFix = (ms - fixMs) / 1000.0;
+        boolean first = !init;
         boolean wasEstimating = hasFix && tunnelOk && dtFix > MAX_AGE; // la voiture avançait seule (tunnel)
-        fixMs = ms;
-        s0 = 0;
-        px = py = cum = null;
-        if (pathLat != null && pathLon != null && pathLat.length >= 2 && pathLat.length == pathLon.length) {
-            int n = pathLat.length;
-            px = new double[n];
-            py = new double[n];
-            cum = new double[n];
-            for (int i = 0; i < n; i++) {
-                px[i] = (pathLon[i] - lon0) * kx;
-                py[i] = (pathLat[i] - lat0) * ky;
-                if (i > 0) cum[i] = cum[i - 1] + Math.hypot(px[i] - px[i - 1], py[i] - py[i - 1]);
-            }
-            if (cum[n - 1] < 0.5) px = py = cum = null;
-            else {
-                // la route commence à la position reçue, collée à la route
-                mx = px[0];
-                my = py[0];
-                int j = 1;
-                while (j < n - 1 && cum[j] < 0.5) j++;
-                double l = Math.hypot(px[j] - px[0], py[j] - py[0]);
-                if (l > 0.01) { dx0 = (px[j] - px[0]) / l; dy0 = (py[j] - py[0]) / l; }
-            }
+
+        // 1. Où la voiture devrait être à ce moment, d'après les positions précédentes
+        boolean pred = hasFix && dtFix > 0.02 && dtFix < 3 && qx != null;
+        double prx = 0, pry = 0, pdx = 0, pdy = 1, prs = 0;
+        if (pred) {
+            prs = s0;
+            if (holding) prs += 0.5 * Math.max(0, mps) * Math.min(dtFix, 1); // vient de redémarrer
+            else { refAt(dtFix); prs = ref[0]; }
+            at(prs, tmp);
+            prx = tmp[0]; pry = tmp[1]; pdx = tmp[2]; pdy = tmp[3];
         }
-        if (px == null && bearingOk && mps >= HEAD_MPS) {
-            double b = Math.toRadians(bearing);
-            dx0 = Math.sin(b);
-            dy0 = Math.cos(b);
-        }
-        // 3. Vitesse : celle de la puce si elle la mesure ; sinon estimée à partir de l'avance réelle
-        double v = Math.max(0, mps);
-        if (!measured && pred && v >= STOP_MPS) {
+
+        // 2. Vitesse et accélération
+        double nv = Math.max(0, mps);
+        if (!measured && pred && !holding && nv >= STOP_MPS) {
             // vitesse calculée par le suivi GPS (bruitée) : moyenne glissante, corrigée par l'avance réelle
-            double r = (mx - prx) * pdx + (my - pry) * pdy;
-            v = Math.max(STOP_MPS, fv + GAMMA * (v - fv) + BETA * r / dtFix);
+            double r = clamp((mx - prx) * pdx + (my - pry) * pdy, 25);
+            nv = Math.max(STOP_MPS, Math.min(90, fv + GAMMA * (nv - fv) + BETA * r / Math.max(0.2, dtFix)));
         }
-        fv = v;
+        double dv = (ms - prevVMs) / 1000.0;
+        if (ok(prevVMs) && dv > 0.05 && dv < 2.5) {
+            double g = 1 - Math.pow(measured ? 0.28 : 0.6, dv);
+            fa += g * (clamp((nv - prevV) / dv, A_MAX) - fa);
+        } else if (!(dv > 0) || dv >= 2.5) fa = 0;
+        prevV = nv;
+        prevVMs = ms;
+        if (nv < STOP_MPS) fa = 0;
+        fv = nv;
+        fixMs = ms;
+        hasFix = true;
+
+        // 3. La route devant, si elle est connue
+        px = py = cum = null;
+        if (pathLat != null && pathLon != null && pathLat.length >= 2 && pathLat.length == pathLon.length) readPath(pathLat, pathLon);
+        if (px != null) { mx = px[0]; my = py[0]; } // la route commence à la position reçue, collée à la route
+
+        double off = pred ? Math.hypot(mx - prx, my - pry) : 0;
+        boolean wasHolding = holding;
+        shift = Double.NaN;
+        if (qx != null) at(s, tmp);
+        double wasX = tmp[0], wasY = tmp[1]; // point de la route où est la voiture affichée
+        double ds = s - (qx == null ? 0 : pred ? prs : s0); // avance de l'affichage sur la prévision, avant de changer de route
         // 4. Position : un GPS se trompe de quelques mètres à chaque point. On garde une partie de la
         //    prévision (qui utilise la vitesse, bien plus régulière) : la voiture avance sans à-coups.
-        fx = mx;
-        fy = my;
-        if (pred && fv >= STOP_MPS && Math.hypot(mx - prx, my - pry) < 25) {
-            double k = 1 - Math.pow(1 - ALPHA, Math.min(2, dtFix));
+        double k = 1 - Math.pow(1 - (measured ? ALPHA_MEASURED : ALPHA), Math.min(2, Math.max(0, dtFix)));
+        if (first && !init) {
+            init = true;
+            h = bearingOk ? norm(bearing) : 0;
+            lastMs = ms;
+            holding = fv < STOP_MPS;
+            newLine(mx, my, bearing, bearingOk, true);
+            place(s0);
+        } else if (fv < STOP_MPS) {
+            // À l'arrêt : on reste où on s'est arrêté, sauf si le GPS indique clairement un autre endroit
+            if (!holding) {
+                holding = true;
+                if (px == null && pred && off < 25) s0 = prs + k * ((mx - prx) * pdx + (my - pry) * pdy);
+                else newLine(mx, my, bearing, false, false);
+            } else {
+                at(s0, tmp);
+                if (Math.hypot(mx - tmp[0], my - tmp[1]) > HOLD_M) newLine(mx, my, bearing, false, false);
+            }
+        } else {
+            holding = false;
             if (px != null) {
-                double sp = project(prx, pry);
-                if (!Double.isNaN(sp)) {
-                    s0 = (1 - k) * sp;
-                    at(s0, tmp);
-                    fx = tmp[0];
-                    fy = tmp[1];
+                newPath();
+                if (pred && off < 25) {
+                    double sp = project(prx, pry, s0, 60);
+                    if (ok(sp)) s0 = sp + (wasHolding ? Math.max(k, 0.3) : k) * (s0 - sp);
                 }
             } else {
-                double kl = 1 - Math.pow(1 - ALPHA_SIDE, Math.min(2, dtFix));
-                double ex = mx - prx, ey = my - pry;
-                double a = ex * dx0 + ey * dy0, c = -ex * dy0 + ey * dx0;
-                fx = prx + k * a * dx0 - kl * c * dy0;
-                fy = pry + k * a * dy0 + kl * c * dx0;
+                double fx = mx, fy = my;
+                if (pred && off < 25) {
+                    double kl = 1 - Math.pow(1 - ALPHA_SIDE, Math.min(2, dtFix));
+                    double ex = mx - prx, ey = my - pry, al = ex * pdx + ey * pdy, cr = -ex * pdy + ey * pdx;
+                    fx = prx + k * al * pdx - kl * cr * pdy;
+                    fy = pry + k * al * pdy + kl * cr * pdx;
+                }
+                newLine(fx, fy, bearing, bearingOk && fv >= HEAD_MPS, false);
             }
         }
-        // À l'arrêt : on reste où on s'est arrêté, sauf si le GPS indique clairement un autre endroit
-        if (fv < STOP_MPS) {
-            if (!holding || Math.hypot(mx - hx, my - hy) > HOLD_M) {
-                holding = true;
-                hx = mx;
-                hy = my;
-            }
-        } else holding = false;
-        hasFix = true;
-        if (!init) {
-            init = true;
-            x = fx;
-            y = fy;
-            vx = vy = 0;
-            h = bearingOk ? norm(bearing) : Math.toDegrees(Math.atan2(dx0, dy0));
-            hv = 0;
-            lastMs = ms;
+
+        // 5. Ce qui est affiché ne bouge pas : même position, vitesse et accélération, exprimées sur la nouvelle route
+        rebase(s0 + (Math.abs(ds) < 60 ? ds : 0), wasX, wasY);
+        if (holding) {
+            // s'arrêter là où la voiture affichée peut s'arrêter normalement, jamais en marche arrière
+            double min = s + v * v / (2 * A_STOP);
+            if (s0 < min) s0 = min;
         }
+
         // sans navigation, on ne sait pas si la voiture tournera au prochain carrefour : sans GPS, elle
         // n'avance que jusqu'au premier vrai virage de la route
-        pathLeft = cum == null ? 0 : onRoute ? Math.max(0, cum[cum.length - 1] - s0) : straightFrom(s0);
+        pathLeft = cum == null ? 0 : onRoute ? Math.max(0, qc[qc.length - 1] - 2 * SMOOTH - s0) : straightFrom(0);
         tunnelOk = !holding && fv >= TUNNEL_MIN_MPS && pathLeft >= TUNNEL_MIN_PATH;
-        if (init && Math.hypot(x - fx, y - fy) > 150) {
-            // grand saut (GPS retrouvé loin d'ici) : pas d'animation
-            x = fx;
-            y = fy;
-            vx = fv * dx0;
-            vy = fv * dy0;
-            if (fv >= HEAD_MPS) { h = Math.toDegrees(Math.atan2(dx0, dy0)); hv = 0; }
-        } else if (wasEstimating && (x - fx) * dx0 + (y - fy) * dy0 > REWIND_M) {
-            // sortie de tunnel : la voiture affichée était trop en avance, elle revient à sa vraie place
-            x = fx;
-            y = fy;
-            vx = fv * dx0;
-            vy = fv * dy0;
+
+        // 6. Grand écart : pas d'animation (GPS retrouvé loin d'ici, ou sortie de tunnel avec trop d'avance)
+        at(s0, tmp);
+        double gx = x - tmp[0], gy = y - tmp[1], ahead = gx * tmp[2] + gy * tmp[3];
+        if (Math.hypot(gx, gy) > 150 || (wasEstimating && ahead > REWIND_M)) {
+            boolean far = Math.hypot(gx, gy) > 150;
+            place(s0);
+            v = fv;
+            if (far && fv >= HEAD_MPS) { h = norm(headAt(s0)); hv = 0; }
         }
+        // rattrapage d'autant plus doux que l'écart est grand
+        double gap = Math.abs(s - s0 - fv * Math.max(0, Math.min(MAX_AGE, (lastMs - fixMs) / 1000.0)));
+        w = Math.max(W_MIN, Math.min(W_POS, Math.sqrt(4 / Math.max(0.1, gap))));
+        wo = Math.max(W_MIN, Math.min(W_SIDE, Math.sqrt(4 / Math.max(0.1, Math.hypot(ox, oy)))));
+        show();
     }
+
+    private static boolean ok(double d) { return !Double.isNaN(d) && !Double.isInfinite(d); }
+
+    private static double clamp(double d, double m) { return Math.max(-m, Math.min(m, d)); }
+
+    /** Pose la voiture affichée exactement sur la route, à l'arrêt. */
+    private void place(double at) {
+        s = at;
+        v = a = 0;
+        ox = oy = ovx = ovy = oax = oay = 0;
+        at(s, tmp);
+        x = tmp[0];
+        y = tmp[1];
+        vx = vy = ax = ay = 0;
+    }
+
+    private void readPath(double[] la, double[] lo) {
+        int n = la.length, m = 0;
+        double[] ax = new double[n], ay = new double[n], c = new double[n];
+        for (int i = 0; i < n; i++) {
+            double qx = (lo[i] - lon0) * kx, qy = (la[i] - lat0) * ky;
+            if (!ok(qx) || !ok(qy) || Math.abs(qx) > 1e5 || Math.abs(qy) > 1e5) return;
+            double d = m == 0 ? 0 : Math.hypot(qx - ax[m - 1], qy - ay[m - 1]);
+            if (m > 0 && d < 0.05) continue; // point en double
+            ax[m] = qx;
+            ay[m] = qy;
+            c[m] = m == 0 ? 0 : c[m - 1] + d;
+            m++;
+            if (c[m - 1] > MAX_LEN) break;
+        }
+        if (m < 2 || c[m - 1] < 0.5) return;
+        px = java.util.Arrays.copyOf(ax, m);
+        py = java.util.Arrays.copyOf(ay, m);
+        cum = java.util.Arrays.copyOf(c, m);
+    }
+
+    /**
+     * La voiture suit la route reçue (px, py). On garde derrière elle la route déjà suivie, si la nouvelle en est
+     * la suite : la ligne reste la même d'une position à l'autre, et la voiture affichée ne change pas de trajectoire.
+     */
+    private void newPath() {
+        double dx = px[1] - px[0], dy = py[1] - py[0];
+        int cut = -1;
+        double cxx = 0, cyy = 0;
+        if (rx != null) {
+            double best = 2.0;
+            for (int i = 1; i < rx.length; i++) {
+                double sx = rx[i] - rx[i - 1], sy = ry[i] - ry[i - 1], l2 = sx * sx + sy * sy;
+                if (l2 < 1e-9 || sx * dx + sy * dy < 0) continue; // sens opposé
+                double t = Math.max(0, Math.min(1, ((px[0] - rx[i - 1]) * sx + (py[0] - ry[i - 1]) * sy) / l2));
+                double qx = rx[i - 1] + t * sx, qy = ry[i - 1] + t * sy, d = Math.hypot(qx - px[0], qy - py[0]);
+                if (d < best) { best = d; cut = i; cxx = qx; cyy = qy; }
+            }
+        }
+        int from = cut, keep = 0;
+        double back = 0, old = 0;
+        if (cut > 0) {
+            double c = Math.hypot(cxx - rx[cut - 1], cyy - ry[cut - 1]);
+            for (int i = 1; i < cut; i++) c += Math.hypot(rx[i] - rx[i - 1], ry[i] - ry[i - 1]);
+            old = arc(pre + c - 2 * SMOOTH);
+            back = Math.hypot(cxx - rx[cut - 1], cyy - ry[cut - 1]);
+            from = cut - 1;
+            while (from > 0 && back < BEHIND) { back += Math.hypot(rx[from] - rx[from - 1], ry[from] - ry[from - 1]); from--; }
+            keep = cut - from;
+        }
+        double[] nx = new double[keep + px.length], ny = new double[nx.length];
+        if (keep > 0) { System.arraycopy(rx, from, nx, 0, keep); System.arraycopy(ry, from, ny, 0, keep); }
+        System.arraycopy(px, 0, nx, keep, px.length);
+        System.arraycopy(py, 0, ny, keep, px.length);
+        rx = nx;
+        ry = ny;
+        smooth(back);
+        if (cut > 0) shift = s0 - old;
+    }
+
+    /** Ligne brute rx, ry -> ligne adoucie, un point par mètre ; s0 = la position reçue (à « start » m du début). */
+    private void smooth(double start) {
+        int n = rx.length;
+        double len = 0;
+        for (int i = 1; i < n; i++) len += Math.hypot(rx[i] - rx[i - 1], ry[i] - ry[i - 1]);
+        // la ligne est prolongée tout droit aux deux bouts
+        pre = Math.max(0, (int) Math.ceil(BEHIND - start)) + 2 * SMOOTH;
+        int m = pre + (int) Math.ceil(len) + 4 * SMOOTH;
+        double[] ux = new double[m], uy = new double[m];
+        int i = 1;
+        double c0 = 0, seg = Math.hypot(rx[1] - rx[0], ry[1] - ry[0]);
+        for (int j = 0; j < m; j++) {
+            double r = j - pre;
+            while (i < n - 1 && c0 + seg < r) { c0 += seg; i++; seg = Math.hypot(rx[i] - rx[i - 1], ry[i] - ry[i - 1]); }
+            double t = seg < 1e-9 ? 0 : (r - c0) / seg;
+            ux[j] = rx[i - 1] + t * (rx[i] - rx[i - 1]);
+            uy[j] = ry[i - 1] + t * (ry[i] - ry[i - 1]);
+        }
+        ux = box(box(ux));
+        uy = box(box(uy));
+        setLine(ux, uy);
+        s0 = arc(pre + start - 2 * SMOOTH);
+    }
+
+    /** Moyenne glissante sur 2 x SMOOTH + 1 points (le résultat est plus court de SMOOTH points à chaque bout). */
+    private static double[] box(double[] u) {
+        int k = 2 * SMOOTH + 1, n = u.length - k + 1;
+        double[] r = new double[n];
+        double sum = 0;
+        for (int i = 0; i < k; i++) sum += u[i];
+        for (int i = 0; i < n; i++) {
+            r[i] = sum / k;
+            if (i + 1 < n) sum += u[i + k] - u[i];
+        }
+        return r;
+    }
+
+    private void setLine(double[] lx, double[] ly) {
+        double[] c = new double[lx.length];
+        for (int i = 1; i < c.length; i++) c[i] = c[i - 1] + Math.max(1e-6, Math.hypot(lx[i] - lx[i - 1], ly[i] - ly[i - 1]));
+        qx = lx;
+        qy = ly;
+        qc = c;
+    }
+
+    /** Distance le long de la ligne adoucie du point numéro « index » (fractionnaire). */
+    private double arc(double index) {
+        int i = (int) Math.max(0, Math.min(qc.length - 2, Math.floor(index)));
+        return qc[i] + (index - i) * (qc[i + 1] - qc[i]);
+    }
+
+    /** Route inconnue : un arc de cercle par ce point, dans la direction du GPS, qui continue le virage en cours. */
+    private void newLine(double fx, double fy, double bearing, boolean useBearing, boolean start) {
+        double dir;
+        if (start) dir = Math.toRadians(h);
+        else if (useBearing) dir = Math.toRadians(bearing);
+        else if (qx != null) dir = Math.toRadians(headAt(Math.max(s, s0)));
+        else dir = Math.toRadians(h);
+        double kap = 0, dt = (fixMs - lastBearingMs) / 1000.0;
+        if (useBearing) {
+            if (ok(lastBearing) && dt > 0.05 && dt < 2.5) {
+                double c = clamp(Math.toRadians(wrap(bearing - lastBearing)) / (Math.max(2, fv) * dt), 0.12);
+                double g = 1 - Math.pow(0.35, dt);
+                turn += g * (c - turn);
+            } else turn = 0;
+            lastBearing = bearing;
+            lastBearingMs = fixMs;
+            kap = turn;
+        } else { turn = 0; lastBearing = Double.NaN; }
+        rx = ry = null;
+        int n = BEHIND + 90;
+        double[] lx = new double[n + 1], ly = new double[n + 1];
+        lx[BEHIND] = fx;
+        ly[BEHIND] = fy;
+        double fade = Math.max(8, fv * 1.6); // le virage ne dure pas éternellement
+        double d = dir;
+        for (int i = BEHIND; i < n; i++) {
+            double kk = kap * Math.exp(-(i - BEHIND) / fade);
+            lx[i + 1] = lx[i] + Math.sin(d + kk / 2);
+            ly[i + 1] = ly[i] + Math.cos(d + kk / 2);
+            d += kk;
+        }
+        d = dir;
+        for (int i = BEHIND; i > 0; i--) {
+            double kk = kap * Math.exp(-(BEHIND - i) / fade);
+            lx[i - 1] = lx[i] - Math.sin(d - kk / 2);
+            ly[i - 1] = ly[i] - Math.cos(d - kk / 2);
+            d -= kk;
+        }
+        setLine(lx, ly);
+        s0 = qc[BEHIND];
+    }
+
+    /** La ligne vient de changer : retrouve s et le décalage pour que rien ne bouge à l'écran. */
+    private void rebase(double guess, double wasX, double wasY) {
+        double sp = Double.NaN;
+        boolean same = false;
+        if (ok(shift)) {
+            // suite de la même route : la voiture garde exactement son point sur la ligne
+            at(s + shift, tmp);
+            if (Math.hypot(tmp[0] - wasX, tmp[1] - wasY) < 1) { sp = s + shift; same = true; }
+        }
+        if (!ok(sp)) sp = project(x, y, guess, 80);
+        if (!ok(sp)) sp = Math.max(0, Math.min(qc[qc.length - 1], guess));
+        // vitesse et accélération affichées : la part le long de la route, et le reste (de côté) dans le décalage
+        double bx = bend(sp, 0), by = bend(sp, 1);
+        at(sp, tmp);
+        s = sp;
+        if (!same) {
+            v = Math.max(0, vx * tmp[2] + vy * tmp[3]);
+            a = clamp(ax * tmp[2] + ay * tmp[3], 12);
+        }
+        ox = x - tmp[0];
+        oy = y - tmp[1];
+        ovx = vx - v * tmp[2];
+        ovy = vy - v * tmp[3];
+        oax = clamp(ax - a * tmp[2] - v * v * bx, 15);
+        oay = clamp(ay - a * tmp[3] - v * v * by, 15);
+    }
+
+    /** Courbure de la route adoucie à la distance d (composante x ou y), en 1/m. */
+    private double bend(double d, int axis) {
+        at(d - 0.5, tmp);
+        double t0 = tmp[2 + axis];
+        at(d + 0.5, tmp);
+        return tmp[2 + axis] - t0;
+    }
+
 
     /**
      * Distance (m) le long de la route prévue, depuis s, jusqu'au premier vrai virage : la route tourne de plus
@@ -251,7 +482,7 @@ final class Glide {
             double hk = Math.toDegrees(Math.atan2(px[k] - px[k - 1], py[k] - py[k - 1]));
             double start = Math.max(s, cum[k - 1]);
             for (int j = m - 1; j >= 0; j--) {
-                if (Math.abs(wrap(hk - hs[j])) > CORNER_DEG) return Math.max(0, start - s);
+                if (Math.abs(wrap(hk - hs[j])) > CORNER_DEG) return Math.max(0, start - s - 2 * SMOOTH - 2);
                 if (start - at[j] > CORNER_M) break;
             }
             hs[m] = hk;
@@ -261,172 +492,179 @@ final class Glide {
         return Math.max(0, cum[n - 1] - s);
     }
 
-    /**
-     * Abscisse (m) le long de la route prévue du point le plus proche de (x, y), en regardant aussi un peu
-     * en arrière (valeur négative). NaN si le point est loin de la route.
-     */
-    private double project(double x, double y) {
-        double best = 25, bs = Double.NaN;
-        // en arrière du début : droite qui prolonge la route
-        double a = (x - px[0]) * dx0 + (y - py[0]) * dy0;
-        if (a < 0) {
-            double d = Math.abs(-(x - px[0]) * dy0 + (y - py[0]) * dx0);
-            if (d < best) { best = d; bs = a; }
-        }
-        for (int i = 1; i < px.length && cum[i - 1] < 60; i++) {
-            double sx = px[i] - px[i - 1], sy = py[i] - py[i - 1], l2 = sx * sx + sy * sy;
-            double t = l2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((x - px[i - 1]) * sx + (y - py[i - 1]) * sy) / l2));
-            double qx = px[i - 1] + t * sx - x, qy = py[i - 1] + t * sy - y;
-            double d = Math.sqrt(qx * qx + qy * qy);
-            if (d < best) { best = d; bs = cum[i - 1] + t * (cum[i] - cum[i - 1]); }
+    /** Distance le long de la route du point le plus proche de (gx, gy), cherché autour de « near » ; NaN si loin. */
+    private double project(double gx, double gy, double near, double range) {
+        double best = 40, bs = Double.NaN;
+        for (int i = 1; i < qx.length; i++) {
+            if (qc[i] < near - range) continue;
+            if (qc[i - 1] > near + range) break;
+            double sx = qx[i] - qx[i - 1], sy = qy[i] - qy[i - 1], l2 = sx * sx + sy * sy;
+            double t = l2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((gx - qx[i - 1]) * sx + (gy - qy[i - 1]) * sy) / l2));
+            double d = Math.hypot(qx[i - 1] + t * sx - gx, qy[i - 1] + t * sy - gy);
+            if (d < best) { best = d; bs = qc[i - 1] + t * (qc[i] - qc[i - 1]); }
         }
         return bs;
     }
 
-    /** Point à la distance s (m) le long de la route prévue (ou tout droit) : x, y, direction x, direction y. */
-    private void at(double s, double[] out) {
-        if (px == null) {
-            out[0] = fx + s * dx0;
-            out[1] = fy + s * dy0;
-            out[2] = dx0;
-            out[3] = dy0;
+    /** Point à la distance d le long de la route adoucie : x, y, direction x, direction y (courbe sans aucun angle). */
+    private void at(double d, double[] out) {
+        int n = qx.length;
+        if (d <= 0 || d >= qc[n - 1]) {
+            int i = d <= 0 ? 1 : n - 1, j = d <= 0 ? 0 : n - 1;
+            double l = Math.max(1e-9, qc[i] - qc[i - 1]), ux = (qx[i] - qx[i - 1]) / l, uy = (qy[i] - qy[i - 1]) / l;
+            out[0] = qx[j] + (d - qc[j]) * ux;
+            out[1] = qy[j] + (d - qc[j]) * uy;
+            unit(out, ux, uy);
             return;
         }
-        int n = px.length;
-        if (s <= 0) {
-            out[0] = px[0] + s * dx0;
-            out[1] = py[0] + s * dy0;
-            out[2] = dx0;
-            out[3] = dy0;
-            return;
+        int lo = 0, hi = n - 2;
+        while (lo < hi) { int m = (lo + hi + 1) >>> 1; if (qc[m] <= d) lo = m; else hi = m - 1; }
+        double l = qc[lo + 1] - qc[lo], t = (d - qc[lo]) / l;
+        double tax = slope(qx, lo), tay = slope(qy, lo), tbx = slope(qx, lo + 1), tby = slope(qy, lo + 1);
+        double t2 = t * t, t3 = t2 * t;
+        double h00 = 2 * t3 - 3 * t2 + 1, h10 = (t3 - 2 * t2 + t) * l, h01 = 3 * t2 - 2 * t3, h11 = (t3 - t2) * l;
+        out[0] = h00 * qx[lo] + h10 * tax + h01 * qx[lo + 1] + h11 * tbx;
+        out[1] = h00 * qy[lo] + h10 * tay + h01 * qy[lo + 1] + h11 * tby;
+        double g = (6 * t2 - 6 * t) / l, g1 = 3 * t2 - 4 * t + 1, g3 = 3 * t2 - 2 * t;
+        unit(out, g * (qx[lo] - qx[lo + 1]) + g1 * tax + g3 * tbx, g * (qy[lo] - qy[lo + 1]) + g1 * tay + g3 * tby);
+    }
+
+    private double slope(double[] q, int i) {
+        int a0 = Math.max(0, i - 1), b0 = Math.min(q.length - 1, i + 1);
+        return (q[b0] - q[a0]) / (qc[b0] - qc[a0]);
+    }
+
+    private static void unit(double[] out, double ux, double uy) {
+        double l = Math.hypot(ux, uy);
+        if (l < 1e-9) { out[2] = 0; out[3] = 1; } else { out[2] = ux / l; out[3] = uy / l; }
+    }
+
+    /** Ce que la voiture devrait faire « age » secondes après la dernière position : distance, vitesse, accélération. */
+    private void refAt(double age) {
+        ref[1] = ref[2] = 0;
+        ref[0] = s0;
+        if (holding) return;
+        if (age <= 0) { ref[0] = s0 + fv * age; ref[1] = fv; return; }
+        double end = tunnelOk ? TUNNEL_MAX : MAX_AGE, t = Math.min(age, end);
+        // l'accélération (ou le freinage) mesurée continue un court moment, puis vitesse constante
+        double ta = Math.min(t, A_AGE);
+        if (fa < 0) ta = Math.min(ta, fv / -fa);
+        double d = fv * ta + 0.5 * fa * ta * ta, v1 = Math.max(0, fv + fa * ta), r = t - ta;
+        double acc = t <= A_AGE && ta == t ? fa : 0, sp = v1;
+        if (t <= TUNNEL_FULL) d += v1 * r;
+        else {
+            double g = Math.exp(-(t - TUNNEL_FULL) / TUNNEL_TAU);
+            d += v1 * (TUNNEL_FULL - ta) + v1 * TUNNEL_TAU * (1 - g);
+            sp = v1 * g;
         }
-        int i = 1;
-        while (i < n - 1 && cum[i] < s) i++;
-        double seg = cum[i] - cum[i - 1];
-        double ux, uy;
-        if (seg > 1e-6) { ux = (px[i] - px[i - 1]) / seg; uy = (py[i] - py[i - 1]) / seg; }
-        else { ux = dx0; uy = dy0; }
-        double r = s - cum[i - 1]; // au-delà de la fin : on continue tout droit
-        out[0] = px[i - 1] + r * ux;
-        out[1] = py[i - 1] + r * uy;
-        out[2] = ux;
-        out[3] = uy;
-    }
-
-    /** Distance parcourue prévue au temps t (s depuis la dernière position) et vitesse prévue. */
-    private double dist(double age) {
-        if (age <= 0) return 0;
-        if (!tunnelOk || age <= MAX_AGE) return fv * Math.min(age, MAX_AGE);
-        double a = Math.min(age, TUNNEL_MAX);
-        double d = a <= TUNNEL_FULL ? fv * a
-                : fv * (TUNNEL_FULL + TUNNEL_TAU * (1 - Math.exp(-(a - TUNNEL_FULL) / TUNNEL_TAU)));
-        return Math.min(d, Math.max(fv * MAX_AGE, pathLeft));
-    }
-
-    private double vel(double age) {
-        if (age <= MAX_AGE) return fv;
-        if (!tunnelOk || age >= TUNNEL_MAX || dist(age) >= pathLeft - 0.01) return 0;
-        return age <= TUNNEL_FULL ? fv : fv * Math.exp(-(age - TUNNEL_FULL) / TUNNEL_TAU);
+        if (age > MAX_AGE) {
+            double max = tunnelOk ? Math.max(fv * MAX_AGE, pathLeft) : Double.MAX_VALUE;
+            if (d > max) { d = max; sp = 0; }
+            if (age >= end) sp = 0;
+            acc = 0;
+        }
+        ref[0] = s0 + d;
+        ref[1] = sp;
+        ref[2] = acc;
     }
 
     /** État du suivi (mode test). */
-    String debug() {
-        return String.format(java.util.Locale.ROOT, "vitesse %.1f m/s, route devant %.0f m, peut continuer %s, arrêt %s",
-                fv, pathLeft, tunnelOk ? "oui" : "non", holding ? "oui" : "non");
+    synchronized String debug() {
+        return String.format(java.util.Locale.ROOT, "vitesse %.1f m/s, accélération %.1f, route devant %.0f m, peut continuer %s, arrêt %s",
+                fv, fa, pathLeft, tunnelOk ? "oui" : "non", holding ? "oui" : "non");
     }
 
     /** La voiture affichée avance sans GPS, le long de la route connue (tunnel). */
-    boolean estimating(double nowMs) {
+    synchronized boolean estimating(double nowMs) {
         double age = (nowMs - fixMs) / 1000.0;
         return hasFix && tunnelOk && age > MAX_AGE && age < TUNNEL_MAX;
     }
 
-    /** Cap prévu (degrés) autour de la distance s : direction d'une corde de part et d'autre (virages adoucis). */
-    private double headAt(double s) {
-        double a = Math.max(4, fv * 0.45);
-        at(s - a, tmp);
+    /** Cap (degrés) autour de la distance d : direction d'une corde de part et d'autre (virages adoucis). */
+    private double headAt(double d) {
+        double c = Math.max(3, Math.min(9, fv * 0.4));
+        at(d - c, tmp);
         double ax = tmp[0], ay = tmp[1];
-        at(s + a, tmp);
+        at(d + c, tmp);
         double bx = tmp[0] - ax, by = tmp[1] - ay;
         if (bx * bx + by * by < 1e-6) return h;
         return Math.toDegrees(Math.atan2(bx, by));
     }
 
     /**
+     * Écart e (position, vitesse, accélération) après dt secondes : il s'efface sans dépasser, et son accélération
+     * reste continue (solution exacte : stable quelle que soit la durée de l'image).
+     */
+    private static void fade(double[] e, double w, double dt) {
+        double c0 = e[0], c1 = e[1] + w * e[0], c2 = 0.5 * (e[2] + 2 * w * e[1] + w * w * e[0]);
+        double g = Math.exp(-w * dt), p = c0 + c1 * dt + c2 * dt * dt, p1 = c1 + 2 * c2 * dt, p2 = 2 * c2;
+        e[0] = p * g;
+        e[1] = (p1 - w * p) * g;
+        e[2] = (p2 - 2 * w * p1 + w * w * p) * g;
+    }
+
+    /**
      * Avance l'affichage jusqu'au moment nowMs (une image). Renvoie vrai tant que quelque chose bouge encore.
      */
-    boolean step(double nowMs) {
-        if (!init || !hasFix) return false;
+    synchronized boolean step(double nowMs) {
+        if (!init || !hasFix || !ok(nowMs)) return false;
         double dt = (nowMs - lastMs) / 1000.0;
         if (dt <= 0) return !settled();
         if (dt > 0.5) dt = 0.5;
-        double age0 = (nowMs - fixMs) / 1000.0 - dt, age1 = age0 + dt;
+        double hs0 = headAt(s);
 
-        // Cible : position prévue (ou point d'arrêt), et sa vitesse
-        double t0x, t0y, v0x, v0y, t1x, t1y, v1x, v1y, dirx, diry;
-        if (holding) {
-            t0x = t1x = hx;
-            t0y = t1y = hy;
-            v0x = v0y = v1x = v1y = 0;
-            dirx = diry = 0;
-        } else {
-            at(s0 + dist(age0), tmp);
-            t0x = tmp[0]; t0y = tmp[1];
-            double sp0 = vel(age0);
-            v0x = sp0 * tmp[2]; v0y = sp0 * tmp[3];
-            at(s0 + dist(age1), tmp);
-            t1x = tmp[0]; t1y = tmp[1];
-            double sp1 = vel(age1);
-            v1x = sp1 * tmp[2]; v1y = sp1 * tmp[3];
-            dirx = tmp[2]; diry = tmp[3];
-        }
+        // Le long de la route : l'écart avec le mouvement prévu s'efface en douceur
+        refAt((nowMs - fixMs) / 1000.0);
+        double r0 = ref[0], r1 = ref[1], r2 = ref[2];
+        e3[0] = s - (r0 - r1 * dt + 0.5 * r2 * dt * dt);
+        e3[1] = v - (r1 - r2 * dt);
+        e3[2] = a - r2;
+        fade(e3, w, dt);
+        double ns = r0 + e3[0], nv = r1 + e3[1], na = r2 + e3[2];
+        // Jamais de marche arrière à l'écran : si la prévision était trop en avance, la voiture attend
+        if (ns < s) ns = s;
+        if (nv <= 0) { nv = 0; if (na < 0) na = 0; }
+        s = ns; v = nv; a = na;
 
-        // Ressort amorti (solution exacte : stable quelle que soit la durée de l'image)
-        double w = W_POS, dec = Math.exp(-w * dt);
-        double ex = x - t0x, ux = vx - v0x, ey = y - t0y, uy = vy - v0y;
-        double cx = ux + w * ex, cy = uy + w * ey;
-        double nex = (ex + cx * dt) * dec, nux = (ux - cx * w * dt) * dec;
-        double ney = (ey + cy * dt) * dec, nuy = (uy - cy * w * dt) * dec;
-        double nx = t1x + nex, ny = t1y + ney;
-        double nvx = v1x + nux, nvy = v1y + nuy;
+        // Décalage de côté : s'efface aussi
+        e3[0] = ox; e3[1] = ovx; e3[2] = oax;
+        fade(e3, wo, dt);
+        ox = e3[0]; ovx = e3[1]; oax = e3[2];
+        e3[0] = oy; e3[1] = ovy; e3[2] = oay;
+        fade(e3, wo, dt);
+        oy = e3[0]; ovy = e3[1]; oay = e3[2];
 
-        // Jamais de marche arrière à l'écran : si la prévision était trop en avance, la voiture ralentit
-        if (!holding && fv >= STOP_MPS) {
-            double fwd = (nx - x) * dirx + (ny - y) * diry;
-            if (fwd < 0) { nx -= fwd * dirx; ny -= fwd * diry; }
-            double along = nvx * dirx + nvy * diry;
-            if (along < 0) { nvx -= along * dirx; nvy -= along * diry; }
-        }
-        x = nx; y = ny; vx = nvx; vy = nvy;
-
-        // Cap : suit la route prévue (corde de part et d'autre, pour arrondir les angles de la carte)
-        double ht0, ht1, rate;
-        if (!holding && fv >= HEAD_MPS) {
-            ht0 = headAt(s0 + dist(age0));
-            ht1 = headAt(s0 + dist(age1));
-            rate = wrap(ht1 - ht0) / dt;
-            if (Math.abs(rate) > 120) rate = 0; // saut de la route prévue (nouvelle position) : pas une vraie rotation
-        } else {
-            ht0 = ht1 = h;
-            rate = 0;
-        }
-        double wh = W_HEAD, dech = Math.exp(-wh * dt);
-        double eh = wrap(h - ht0), uh = hv - rate;
-        double ch = uh + wh * eh;
-        double neh = (eh + ch * dt) * dech, nuh = (uh - ch * wh * dt) * dech;
-        h = norm(ht1 + neh);
-        hv = rate + nuh;
+        // Cap : celui de la route à cet endroit ; l'écart éventuel s'efface
+        double target, rate;
+        if (v > 0.05 && (!holding || rx != null)) {
+            target = headAt(s);
+            rate = clamp(wrap(target - hs0) / dt, 200);
+        } else { target = h; rate = 0; hs0 = h; }
+        double dech = Math.exp(-W_HEAD * dt), eh = wrap(h - hs0), uh = hv - rate, ch = uh + W_HEAD * eh;
+        h = norm(target + (eh + ch * dt) * dech);
+        hv = rate + (uh - ch * W_HEAD * dt) * dech;
         lastMs = nowMs;
+        show();
         return !settled();
     }
 
-    /** Vrai quand plus rien ne bouge (voiture arrêtée, ressorts au repos) : l'animation peut s'arrêter. */
-    boolean settled() {
+    /** Position et vitesse affichées, d'après la distance sur la route et le décalage. */
+    private void show() {
+        double bx = v < 0.01 ? 0 : bend(s, 0), by = v < 0.01 ? 0 : bend(s, 1);
+        at(s, tmp);
+        ax = a * tmp[2] + v * v * bx + oax;
+        ay = a * tmp[3] + v * v * by + oay;
+        x = tmp[0] + ox;
+        y = tmp[1] + oy;
+        vx = v * tmp[2] + ovx;
+        vy = v * tmp[3] + ovy;
+    }
+
+    /** Vrai quand plus rien ne bouge (voiture arrêtée, écarts effacés) : l'animation peut s'arrêter. */
+    synchronized boolean settled() {
         if (!init) return true;
-        boolean still = holding || !hasFix;
-        if (!still) return false;
-        double tx = holding ? hx : fx, ty = holding ? hy : fy;
-        return Math.abs(x - tx) < 0.02 && Math.abs(y - ty) < 0.02 && Math.abs(vx) < 0.02 && Math.abs(vy) < 0.02
+        if (!holding && hasFix) return false;
+        return v < 0.02 && Math.abs(a) < 0.05 && s0 - s < 0.03 && Math.hypot(ox, oy) < 0.02 && Math.hypot(ovx, ovy) < 0.02
                 && Math.abs(hv) < 0.05;
     }
 

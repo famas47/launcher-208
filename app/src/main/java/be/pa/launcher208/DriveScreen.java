@@ -14,7 +14,8 @@ import android.widget.Toast;
 import org.mapsforge.map.android.view.MapView;
 
 /**
- * Mode conduite : grande vitesse, minimap (ou 3 tuiles dont la radio), gros boutons.
+ * Mode conduite : le GPS prend tout l'écran (vue 3D, ou carte normale) ; sans carte : grande vitesse, 3 tuiles et gros
+ * boutons. CarPlay, la radio et le volume sont sur l'accueil (bouton « Accueil »).
  * S'affiche dès la vitesse choisie, 1 km/h par défaut (ou après un temps choisi depuis le contact) et revient à l'accueil après l'arrêt.
  */
 final class DriveScreen extends Screen {
@@ -41,13 +42,15 @@ final class DriveScreen extends Screen {
     @Override View build() {
         withMap = P.minimap() && MiniMap.available(a);
         real3d = withMap && MiniMap.real3d(a);
+        if (real3d) return center3d(); // tout l'écran, bord à bord
         LinearLayout row = U.row(a);
         row.setGravity(0);
         row.setBackgroundColor(Pal.bg);
         U.pad(row, 16, 16, 16, 16);
+        if (withMap) { row.addView(centerMap(), U.lpW(1)); return row; }
         row.addView(rail(), U.lp(U.s(104), U.M));
         row.addView(U.gap(a, 16, 1));
-        row.addView(real3d ? center3d() : withMap ? centerMap() : centerTiles(), U.lpW(1));
+        row.addView(centerTiles(), U.lpW(1));
         row.addView(U.gap(a, 16, 1));
         row.addView(right(), U.lp(U.s(400), U.M));
         return row;
@@ -174,30 +177,24 @@ final class DriveScreen extends Screen {
         ((LinearLayout.LayoutParams) nt.getLayoutParams()).weight = 1;
     }
 
-    // ---------- Centre avec la vue 3D réelle : elle occupe tout le panneau ----------
+    // ---------- La vue 3D réelle : elle occupe tout l'écran, le reste est posé dessus ----------
     private View center3d() {
         boolean n = MiniMap.night();
         int fg = n ? 0xFFF2F3F5 : 0xFF0F1216, fg2 = n ? 0xFFB4BAC3 : 0xFF47505B;
         mapBox = new FrameLayout(a);
-        final Widgets.RadialBg bg = new Widgets.RadialBg(Pal.c0, Pal.c1, Pal.c2, 28, 0.5f, 0.26f, 0.70f, 0.50f);
-        mapBox.setBackground(bg);
-        U.shadow(mapBox, 8);
+        mapBox.setBackgroundColor(Pal.bg);
         // (la vue 3D se glisse ici, tout en dessous)
         cover3d = new View(a);
-        cover3d.setBackground(new Widgets.RadialBg(Pal.c0, Pal.c1, Pal.c2, 28, 0.5f, 0.26f, 0.70f, 0.50f));
+        cover3d.setBackgroundColor(MiniMap.bg(n));
         mapBox.addView(cover3d, new FrameLayout.LayoutParams(U.M, U.M));
         // voile clair (ou sombre) derrière la vitesse : lisible même devant un immeuble
         View veil = new View(a);
         int c = n ? 0x10151E : 0xF1F5FA;
-        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xD0000000 | c, 0x78000000 | c, c});
-        float rad = U.f(28);
-        g.setCornerRadii(new float[]{rad, rad, rad, rad, 0, 0, 0, 0});
-        veil.setBackground(g);
-        mapBox.addView(veil, U.flm(U.M, U.s(215), Gravity.TOP, 0, 0, 0, 0));
-        mapBox.addView(new Corners(a, U.f(28)), new FrameLayout.LayoutParams(U.M, U.M));
-        mapBox.addView(topBar(), U.flm(U.M, U.WR, Gravity.TOP, 24, 18, 24, 0));
+        veil.setBackground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xC8000000 | c, 0x70000000 | c, c}));
+        mapBox.addView(veil, U.flm(U.M, U.s(190), Gravity.TOP, 0, 0, 0, 0));
 
+        // en haut à gauche : la vitesse, et la limitation juste à côté
         LinearLayout sp = U.row(a);
         sp.setGravity(Gravity.BOTTOM);
         speed = U.tv(a, "0", 118, fg, 300);
@@ -205,45 +202,59 @@ final class DriveScreen extends Screen {
         speed.setFontFeatureSettings("tnum"); // chiffres de même largeur : le nombre ne bouge pas
         sp.addView(speed);
         sp.addView(U.tv(a, "km/h", 24, fg2, 500), U.lpm(U.WR, U.WR, 12, 0, 0, 0));
-        mapBox.addView(sp, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 26, 66, 0, 0));
         sign = new NavViews.Sign(a);
         sign.setVisibility(View.GONE);
-        mapBox.addView(sign, U.flm(U.s(82), U.s(82), Gravity.TOP | Gravity.RIGHT, 0, 88, 26, 0));
+        sp.addView(sign, U.lpm(U.s(82), U.s(82), 22, 0, 0, 24));
+        mapBox.addView(sp, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 28, 4, 0, 0));
         gpsMsg = U.tv(a, "", 17, n ? 0xFFF5A524 : 0xFFB45309, 700);
         gpsMsg.setVisibility(View.GONE);
-        mapBox.addView(gpsMsg, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 28, 196, 0, 0));
+        mapBox.addView(gpsMsg, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 30, 140, 0, 0));
 
-        LinearLayout bottom = U.col(a);
-        LinearLayout pills = U.row(a);
-        mapTrip = pill("", 15, 600);
-        pills.addView(mapTrip, U.lp(U.WR, U.s(40)));
-        mapStreet = pill("", 15, 600);
-        mapStreet.setMaxWidth(U.s(330));
-        pills.addView(mapStreet, U.lpm(U.WR, U.s(40), 10, 0, 0, 0));
-        bottom.addView(pills, U.lp(U.WR, U.s(40)));
+        // en haut au milieu : la prochaine manœuvre ; en haut à droite : l'heure et la température
         navBannerView();
-        bottom.addView(navBanner, U.lpm(U.M, U.WR, 0, 10, 0, 0));
-        mapBox.addView(bottom, U.flm(U.M, U.WR, Gravity.BOTTOM, 16, 0, 16, 30));
+        mapBox.addView(navBanner, U.flm(U.s(480), U.WR, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 16, 0, 0));
+        LinearLayout hour = U.row(a);
+        hour.setGravity(Gravity.CENTER_VERTICAL);
+        clock = U.tv(a, "", 34, fg, 500);
+        hour.addView(clock);
+        weather = U.tv(a, "", 19, fg2, 500);
+        hour.addView(weather, U.lpm(U.WR, U.WR, 14, 0, 0, 0));
+        mapBox.addView(hour, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.RIGHT, 0, 20, 28, 0));
+
+        // en bas à gauche : le trajet et la rue ; en bas à droite : les deux boutons utiles
+        LinearLayout pills = U.row(a);
+        mapTrip = pill("", 16, 600);
+        pills.addView(mapTrip, U.lp(U.WR, U.s(44)));
+        mapStreet = pill("", 16, 600);
+        mapStreet.setMaxWidth(U.s(300));
+        pills.addView(mapStreet, U.lpm(U.WR, U.s(44), 10, 0, 0, 0));
+        mapBox.addView(pills, U.flm(U.WR, U.s(44), Gravity.BOTTOM | Gravity.LEFT, 20, 0, 0, 20));
+        LinearLayout btns = U.row(a);
+        btns.addView(bigPill(R.drawable.ic_search, "Aller à", "Chercher une destination", new Runnable() {
+            @Override public void run() { a.openNav(); }
+        }), U.lp(U.WR, U.s(60)));
+        btns.addView(bigPill(R.drawable.ic_home, "Accueil", "Quitter le mode conduite", new Runnable() {
+            @Override public void run() { a.leaveDriveByHand(); }
+        }), U.lpm(U.WR, U.s(60), 12, 0, 0, 0));
+        mapBox.addView(btns, U.flm(U.WR, U.s(60), Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 20, 32));
         TextView osm = U.tv(a, "© OpenStreetMap · EUBUCCO", 11, fg2, 400);
         osm.setBackground(U.rr(n ? 0xB016181C : 0xB0FFFFFF, 6));
         U.pad(osm, 7, 2, 7, 2);
-        mapBox.addView(osm, U.flm(U.WR, U.WR, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 18, 7));
+        mapBox.addView(osm, U.flm(U.WR, U.WR, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 20, 7));
         return mapBox;
     }
 
-    /** Coins arrondis au-dessus de la vue 3D (sa surface est toujours rectangulaire) : couleur du fond de l'écran. */
-    private static final class Corners extends View {
-        private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final android.graphics.Path path = new android.graphics.Path();
-        private final float r;
-        Corners(android.content.Context c, float r) { super(c); this.r = r; p.setColor(Pal.bg); }
-        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-            path.reset();
-            path.setFillType(android.graphics.Path.FillType.EVEN_ODD);
-            path.addRect(0, 0, w, h, android.graphics.Path.Direction.CW);
-            path.addRoundRect(new android.graphics.RectF(0, 0, w, h), r, r, android.graphics.Path.Direction.CW);
-        }
-        @Override protected void onDraw(android.graphics.Canvas c) { c.drawPath(path, p); }
+    private View bigPill(int icon, String label, String what, Runnable click) {
+        LinearLayout p = U.row(a);
+        p.setGravity(Gravity.CENTER_VERTICAL);
+        p.setBackground(U.rr(Pal.night ? 0xF016181C : 0xF5FFFFFF, 30));
+        U.shadow(p, 4);
+        U.pad(p, 18, 0, 24, 0);
+        p.addView(U.icon(a, icon, 26, Pal.text));
+        p.addView(U.tv(a, label, 19, Pal.text, 600), U.lpm(U.WR, U.WR, 10, 0, 0, 0));
+        U.click(p, 30, click);
+        p.setContentDescription(what);
+        return p;
     }
 
     private void create3d() {
@@ -560,7 +571,7 @@ final class DriveScreen extends Screen {
             int view = P.mapView();
             boolean night = MiniMap.night();
             int bw = mapBox.getWidth(), bh = mapBox.getHeight();
-            if (bw <= 0 || bh <= 0) { bw = U.s(680); bh = U.s(360); }
+            if (bw <= 0 || bh <= 0) { bw = U.s(1216); bh = U.s(360); }
             // hauteur de la voiture dans le cadre : plus bas quand la carte tourne, pour voir la route devant
             float carY = view == MiniMap.VIEW_3D ? 0.74f : view == MiniMap.VIEW_FLAT ? 0.70f : 0.5f;
             int above = Math.round(carY * bh), mw = bw, mh = bh, left = 0, top = 0;
@@ -755,6 +766,7 @@ final class DriveScreen extends Screen {
     void volumeChanged() {
         if (root == null) return;
         int v = App.I.vol.get(), mx = App.I.vol.max();
+        if (volVal == null || volBar == null) return; // GPS en plein écran : pas de volume ici
         volVal.setText(String.valueOf(v));
         volBar.set(v / (float) mx);
     }

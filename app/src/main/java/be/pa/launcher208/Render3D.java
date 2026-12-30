@@ -25,7 +25,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * Toutes les méthodes s'appellent sur le fil de dessin, sauf celles qui disent le contraire.
  */
 final class Render3D {
-    /** Ce qu'il faut montrer à cet instant. Remplacé d'un coup par le fil de l'écran, jamais modifié ensuite. */
+    /** Ce qu'il faut montrer à cet instant (rempli et lu par le fil de dessin). */
     static final class View {
         double lat, lon, head, mps, timeMs;
         double routeAlong = -1; // distance de la voiture depuis le départ de l'itinéraire
@@ -72,12 +72,15 @@ final class Render3D {
     private static final float[] RADIUS = {720, 660, 520, 400};
     private float radius() { return RADIUS[Math.max(0, Math.min(3, quality))]; }
 
+    /** Octets envoyés à la puce au plus par image. */
+    private static final int UPLOAD_MAX = 128 * 1024;
+
     // ---------- Cases : préparées sur leur fil, puis confiées à la puce ----------
     private static final class GpuTile {
         World3D.Tile t;
         final int[] b = new int[6];         // sol, lignes, marquages : sommets puis numéros
         int[] vv = new int[0], vi = new int[0], vn = new int[0];
-        int step;                           // prochain tampon à envoyer
+        int step, sent;                     // prochain tampon à envoyer, et ce qui en est déjà parti (octets)
         boolean ready;
         double bornMs = -1;
         float ox, oy, dist;                 // position du coin par rapport à la voiture, distance
@@ -222,28 +225,49 @@ final class Render3D {
             tiles.put(t.key, g);
             uploading = g;
         }
+        // un petit morceau par image : jamais d'image en retard parce qu'un gros quartier arrive
         GpuTile g = uploading;
         World3D.Tile t = g.t;
-        int s = g.step++;
-        if (s == 0) { put(g.b[0], t.groundV, false); put(g.b[1], t.groundI, true); put(g.b[4], t.markV, false); put(g.b[5], t.markI, true); }
-        else if (s == 1) { put(g.b[2], t.lineV, false); put(g.b[3], t.lineI, true); }
-        else {
-            int i = (s - 2) / 2;
-            if (i < g.vv.length) {
-                if ((s & 1) == 0) put(g.vv[i], t.volV.get(i), false);
-                else put(g.vi[i], t.volI.get(i), true);
+        int budget = UPLOAD_MAX, n = 6 + 2 * g.vv.length;
+        while (budget > 0 && g.step < n) {
+            int s = g.step;
+            boolean index = (s & 1) == 1;
+            ByteBuffer b;
+            int id;
+            if (s < 6) {
+                b = s == 0 ? t.groundV : s == 1 ? t.groundI : s == 2 ? t.lineV : s == 3 ? t.lineI : s == 4 ? t.markV : t.markI;
+                id = g.b[s];
+            } else {
+                int i = (s - 6) / 2;
+                b = index ? t.volI.get(i) : t.volV.get(i);
+                id = index ? g.vi[i] : g.vv[i];
             }
-            if (s - 1 >= g.vv.length * 2) {
-                // tout est chez la puce : on libère la copie Java
-                t.groundV = t.groundI = t.lineV = t.lineI = t.markV = t.markI = null;
-                t.volV.clear();
-                t.volI.clear();
-                g.ready = true;
-                g.bornMs = now;
-                lastBorn = now;
-                uploading = null;
-                loadedTiles = tiles.size();
+            int target = index ? GLES20.GL_ELEMENT_ARRAY_BUFFER : GLES20.GL_ARRAY_BUFFER, size = b.capacity();
+            GLES20.glBindBuffer(target, id);
+            if (g.sent == 0) {
+                b.position(0);
+                if (size <= budget) GLES20.glBufferData(target, size, b, GLES20.GL_STATIC_DRAW);
+                else GLES20.glBufferData(target, size, null, GLES20.GL_STATIC_DRAW);
+                if (size <= budget) { budget -= Math.max(4096, size); g.step++; continue; }
             }
+            int part = Math.min(budget, size - g.sent) & ~3;
+            if (part <= 0) { if (size - g.sent >= 4) break; part = size - g.sent; }
+            b.position(g.sent);
+            GLES20.glBufferSubData(target, g.sent, part, b);
+            g.sent += part;
+            budget -= Math.max(4096, part);
+            if (g.sent >= size) { g.sent = 0; g.step++; }
+        }
+        if (g.step >= n) {
+            // tout est chez la puce : on libère la copie Java
+            t.groundV = t.groundI = t.lineV = t.lineI = t.markV = t.markI = null;
+            t.volV.clear();
+            t.volI.clear();
+            g.ready = true;
+            g.bornMs = now;
+            lastBorn = now;
+            uploading = null;
+            loadedTiles = tiles.size();
         }
     }
 
@@ -441,7 +465,7 @@ final class Render3D {
 
     // ---------- Caméra ----------
     private final float[] m = new float[16];
-    private double camHead = Double.NaN, camBack = 23, camHigh = 12.5, lastMs;
+    private double camHead = Double.NaN, camBack = 18.5, camHigh = 9.8, lastMs;
     private double fx, fy;
     private float horizon;
     private static final double FOV = 42;
@@ -459,7 +483,7 @@ final class Render3D {
         if (Math.abs(lag) > 20) camHead = Glide.norm(v.head - Math.signum(lag) * 20);
         double s = Math.min(1, v.mps / 33), near = v.turnM >= 0 && v.turnM < 160 ? 1 - v.turnM / 160 : 0;
         // plus haut à l'approche d'un virage de l'itinéraire : on voit mieux où il part
-        double back = 23 + 13 * s, high = 12.5 + 6 * s + 5 * near;
+        double back = 18.5 + 14 * s, high = 9.8 + 7 * s + 5 * near;
         double k = 1 - Math.exp(-dt * 1.2);
         camBack += (back - camBack) * k;
         camHigh += (high - camHigh) * k;
@@ -777,11 +801,11 @@ final class Render3D {
         GLES20.glUniform4f(pBlob.u("uCol"), 0, 0, 0, 0.34f + 0.2f * nightMix);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
         if (carTex == 0) return;
-        // image selon l'angle entre la voiture et la caméra, en fondu entre deux angles voisins
+        // image selon l'angle entre la voiture et la caméra (33 vues, une tous les 1,25°), en fondu entre deux voisines
         double lag = Math.max(-19.9, Math.min(19.9, Glide.wrap(v.head - camHead)));
-        double k = (20 - lag) / 5;
-        int a = Math.max(0, Math.min(7, (int) k));
-        float cw = 336 / 1024f, ch = 184 / 1024f;
+        double k = (20 - lag) / 1.25;
+        int a = Math.max(0, Math.min(31, (int) k));
+        float cw = 336 / 1024f, ch = 184 / 2048f;
         use(pCar, 1);
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
@@ -789,9 +813,7 @@ final class Render3D {
         GLES20.glUniform1i(pCar.u("uT"), 0);
         GLES20.glUniform4f(pCar.u("uA"), a % 3 * cw, a / 3 * ch, cw, ch);
         int b = a + 1;
-        double mixK = k - a;
-        // fondu bref autour du milieu : une image nette presque tout le temps
-        mixK = Math.max(0, Math.min(1, (mixK - 0.5) * 3 + 0.5));
+        double mixK = Math.max(0, Math.min(1, k - a));
         GLES20.glUniform3f(pCar.u("uB"), b % 3 * cw, b / 3 * ch, (float) mixK);
         // 1 m = 91 pixels de l'image ; le centre de la voiture est au pixel (168, 161)
         double hw = 168 / 91.0 * mx, hh = 92 / 91.0 * my;
@@ -932,15 +954,16 @@ final class Render3D {
             if (!project((c.wx - v.lon) * kx, (c.wy - v.lat) * World3D.KY, c.z, prj)) continue;
             c.sx = prj[0];
             c.sy = prj[1];
-            float half = 0.05f + Math.min(30, c.name.length()) * 0.0118f * 712 / Math.max(300, w); // demi-largeur du panneau
+            // demi-largeurs en part d'écran : le texte garde sa taille, l'écran est plus ou moins large
+            float as = Math.max(0.6f, (float) w / h), half = (0.052f + Math.min(30, c.name.length()) * 0.0122f) / as;
             if (Math.abs(c.sx) + half > 0.98f || c.sy > 0.62) continue;
-            if (c.sy > 0.36 && c.sx - half < -0.18) continue;      // sous le chiffre de la vitesse
-            if (c.sy > 0.40 && c.sx + half > 0.66) continue;       // sous le panneau de limitation // sous la vitesse et l'heure
-            if (Math.abs(c.sx) < 0.24 && c.sy < -0.12) continue;  // jamais sur la voiture
+            if (c.sy > 0.40 && c.sx - half < -1 + 0.98f / as) continue;                    // vitesse et limitation
+            if (c.sy < -0.70 && (c.sx - half < -1 + 1.2f / as || c.sx + half > 1 - 0.95f / as)) continue; // boutons du bas
+            if (Math.abs(c.sx) - half < 0.25f / as && c.sy < -0.12) continue;             // jamais sur la voiture
             boolean free = true;
             for (int j = 0; j < i && free; j++) {
                 Sign o = cand.get(j);
-                if (o.want && Math.abs(o.sx - c.sx) < half + 0.05f + Math.min(30, o.name.length()) * 0.0118f * 712 / Math.max(300, w) && Math.abs(o.sy - c.sy) < 0.11) free = false;
+                if (o.want && Math.abs(o.sx - c.sx) < half + (0.052f + Math.min(30, o.name.length()) * 0.0122f) / as && Math.abs(o.sy - c.sy) < 0.11) free = false;
             }
             if (!free) continue;
             c.want = true;

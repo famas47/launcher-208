@@ -10,7 +10,12 @@ import android.graphics.Typeface;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.opengl.GLUtils;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Process;
 import android.os.SystemClock;
+import android.view.Choreographer;
+import android.view.WindowManager;
 
 import java.io.InputStream;
 import java.util.Locale;
@@ -24,8 +29,13 @@ import javax.microedition.khronos.opengles.GL10;
  * La vue 3D à l'écran. Elle a sa propre surface, envoyée directement à l'écran par la puce graphique (le reste de
  * l'interface n'est pas redessiné), et son propre fil de dessin : l'écran reste réactif même pendant une grosse image.
  *
- * Qualité automatique : si la puce ne tient pas une image fluide, on baisse d'un cran (ombres, puis finesse et
- * distance), et le cran est retenu pour la fois suivante. Si même le minimum rame, l'appli revient à la carte normale.
+ * Fluidité : le mouvement de la voiture est calculé sur le fil de dessin lui-même, au rythme exact de l'écran (un petit
+ * fil « cadence » ne fait que donner le tempo). Rien de ce que fait le reste de l'appli ne peut donc le faire hésiter.
+ *
+ * Qualité automatique : si la puce ne tient pas toutes les images de l'écran, on baisse d'un cran (ombres, puis finesse
+ * et distance). Si ça ne suffit pas, on passe à une image sur deux, bien régulière : 30 images par seconde toutes
+ * espacées pareil paraissent plus fluides que 45 irrégulières. Le cran est retenu pour la fois suivante. Si même le
+ * minimum rame, l'appli revient à la carte normale.
  */
 final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Render3D.TextMaker {
     interface Listener {
@@ -33,27 +43,50 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
         void onFailed(String why);      // fil de l'écran : revenir à la carte normale
     }
 
-    /** Finesse de l'image pour chaque cran de qualité (1 = pixels de l'écran). */
+    /** D'où vient le mouvement : avance jusqu'au moment ms et remplit v (fil de dessin). Faux quand plus rien ne bouge. */
+    interface Source { boolean advance(double ms, Render3D.View v); }
+
+    /** Crans : qualité du dessin, et une image toutes les combien d'images de l'écran. */
+    private static final int[] QUALITY = {0, 1, 2, 3, 2, 3}, EVERY = {1, 1, 1, 1, 2, 2};
+    /** Finesse de l'image pour chaque qualité (1 = pixels de l'écran). */
     private static final float[] SCALE = {1f, 0.85f, 0.70f, 0.55f};
     static volatile String lastStats = "";
 
     private final Render3D r = new Render3D();
     private final Listener listener;
+    private final Source source;
+    private final Render3D.View v = new Render3D.View();
     private int fullW, fullH;
     private boolean first = true;
     private volatile boolean dead;
-    private int level;
+    private volatile int level;
+    private volatile int every = 1;             // 1 : chaque image de l'écran, 2 : une sur deux
+    private final double periodMs;              // durée d'une image de l'écran
+    // cadence : un fil qui ne fait que suivre le rythme de l'écran
+    private final HandlerThread beat = new HandlerThread("cadence", Process.THREAD_PRIORITY_DISPLAY);
+    private final Handler beatH;
+    private final Object beatLock = new Object();
+    private boolean running, kick;              // gardés par beatLock
+    private boolean posted;                     // fil « cadence » seulement
+    private int skip;
+    private volatile long vsyncNs;
     // mesure de la fluidité
     private long lastNs, windowNs, startMs;
     private int frames, slow, total, totalSlow, badWindows;
     private volatile float fps;
 
-    Drive3D(Context c, Listener l) {
+    Drive3D(Context c, Listener l, Source s) {
         super(c);
         listener = l;
+        source = s;
+        float hz = 60;
+        try { hz = ((WindowManager) c.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay().getRefreshRate(); } catch (Throwable ignored) { }
+        periodMs = 1000.0 / (hz >= 24 && hz <= 240 ? hz : 60);
         level = P.level3d();
-        r.quality = level;
+        apply();
         r.text = this;
+        beat.start();
+        beatH = new Handler(beat.getLooper());
         setEGLContextClientVersion(2);
         setEGLConfigChooser(new Chooser());
         setPreserveEGLContextOnPause(true);
@@ -79,23 +112,62 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
 
     Render3D render() { return r; }
 
-    /** Une nouvelle position à montrer (fil de l'écran, au rythme de l'écran). */
-    void show(Render3D.View v) {
-        r.view = v;
-        requestRender();
+    private void apply() {
+        r.quality = QUALITY[level];
+        // écran à plus de 75 images par seconde : une sur deux suffit largement ; réglage « 30 images » respecté
+        every = Math.max(EVERY[level], (P.fluidMax() ? 1 : 2)) * (periodMs < 12 ? 2 : 1);
     }
 
-    boolean calm() { return r.calm(); }
+    /** Quelque chose peut bouger (nouvelle position, nouvel itinéraire) : l'animation reprend si elle dormait. */
+    void wake() {
+        synchronized (beatLock) {
+            kick = true;
+            if (running || dead) return;
+            running = true;
+        }
+        beatH.post(start);
+    }
+
+    private final Runnable start = new Runnable() {
+        @Override public void run() {
+            if (posted) return;
+            posted = true;
+            Choreographer.getInstance().postFrameCallback(tick);
+        }
+    };
+
+    private final Choreographer.FrameCallback tick = new Choreographer.FrameCallback() {
+        @Override public void doFrame(long ns) {
+            posted = false;
+            synchronized (beatLock) { if (!running || dead) return; }
+            if (++skip >= every) {
+                skip = 0;
+                vsyncNs = ns;
+                requestRender();
+            }
+            posted = true;
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
+
+    /** Tout est immobile : plus aucune image, jusqu'au prochain wake(). */
+    private void rest() {
+        synchronized (beatLock) {
+            if (kick) kick = false;
+            else running = false;
+        }
+    }
 
     void close() {
         dead = true;
         lastStats = stats();
+        beat.quit();
         r.stop();
     }
 
     String stats() {
-        return String.format(Locale.ROOT, "3D : %.0f images/s, %d lentes sur %d, qualité %d, cases %d, triangles %d%s",
-                fps, totalSlow, total, level, r.loadedTiles, r.tris, r.error.isEmpty() ? "" : ", erreur " + r.error);
+        return String.format(Locale.ROOT, "3D : %.0f images/s%s, %d lentes sur %d, qualité %d, cases %d, triangles %d%s",
+                fps, every > 1 ? " (une sur " + every + ")" : "", totalSlow, total, level, r.loadedTiles, r.tris, r.error.isEmpty() ? "" : ", erreur " + r.error);
     }
 
     boolean ready() { return !first; }
@@ -104,6 +176,7 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
 
     @Override public void onSurfaceCreated(GL10 g, EGLConfig c) {
         try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
             r.init();
             r.carTexture(carTexture());
             startMs = SystemClock.uptimeMillis();
@@ -123,13 +196,18 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
     }
 
     private void scale() {
-        float s = SCALE[level];
+        float s = SCALE[QUALITY[level]];
         if (fullW > 0 && s < 1) getHolder().setFixedSize(Math.round(fullW * s), Math.round(fullH * s));
     }
 
     @Override public void onDrawFrame(GL10 g) {
         if (dead) return;
         try {
+            long ns = vsyncNs;
+            boolean busy = source.advance((ns == 0 ? System.nanoTime() : ns) / 1e6, v);
+            if (r.view == null && v.timeMs > 0) r.view = v;
+            if (busy || !r.calm()) { synchronized (beatLock) { kick = false; } }
+            else rest();
             if (!r.frame()) { GLES20.glClearColor(0.9f, 0.92f, 0.95f, 1); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT); return; }
             if (!r.error.isEmpty()) { fail(new IllegalStateException(r.error)); return; }
         } catch (Throwable t) { fail(t); return; }
@@ -148,7 +226,7 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
         post(new Runnable() { @Override public void run() { listener.onFailed(why); } });
     }
 
-    /** Fenêtres de 2 s : trop d'images lentes deux fois de suite, on baisse d'un cran. */
+    /** Fenêtres de 2 s : trop d'images en retard deux fois de suite, on baisse d'un cran. */
     private void measure() {
         long now = System.nanoTime();
         long d = now - lastNs;
@@ -156,19 +234,20 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
         if (d > 400_000_000L) { frames = slow = 0; windowNs = now; return; } // on vient de repartir
         frames++;
         total++;
-        if (d > 25_000_000L) { slow++; totalSlow++; }
+        // en retard d'au moins une image de l'écran : l'œil le voit
+        if (d > (every + 0.5) * periodMs * 1e6) { slow++; totalSlow++; }
         if (now - windowNs < 2_000_000_000L) return;
         fps = frames * 1e9f / (now - windowNs);
-        boolean bad = frames > 10 && slow > frames * 0.30f;
+        boolean bad = frames > 10 && slow > frames * 0.15f;
         frames = slow = 0;
         windowNs = now;
         if (SystemClock.uptimeMillis() - startMs < 3500 || auto == 0) return; // le démarrage n'est pas représentatif
         badWindows = bad ? badWindows + 1 : 0;
         if (badWindows < 2) return;
         badWindows = 0;
-        if (level < 3) {
+        if (level < QUALITY.length - 1) {
             level++;
-            r.quality = level;
+            apply();
             P.put(P.LEVEL_3D, level);
             post(new Runnable() { @Override public void run() { if (!dead) scale(); } });
         } else if (fps < 18) {
@@ -213,7 +292,7 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
 
     /** Petit panneau : le nom de la rue sur une pastille (rouge avec un point pour l'arrivée). */
     @Override public int make(String s, int style, int[] size) {
-        float k = SCALE[level], px = U.f(style == T_DEST ? 16 : 15) * k;
+        float k = SCALE[QUALITY[level]], px = U.f(style == T_DEST ? 16 : 15) * k;
         if (s.length() > 30) s = s.substring(0, 29).trim() + "…";
         tp.setTextSize(px);
         tp.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));

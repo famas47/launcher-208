@@ -89,7 +89,7 @@ final class MiniMap {
     // Mouvement affiché. Gardé d'une carte à l'autre : si l'écran de conduite est quitté puis rouvert
     // (par exemple après CarPlay), la voiture continue son mouvement au lieu de repartir de la position GPS.
     private static Glide shared;
-    private Glide glide = new Glide();
+    private volatile Glide glide = new Glide();
     private boolean animating;
     private long lastFrameNs;
 
@@ -105,7 +105,7 @@ final class MiniMap {
     private byte followZoom;
     private RouteLayer routeLine;
     private FixedPixelCircle destDot;
-    private int routeVersion = -1;
+    private volatile int routeVersion = -1;
 
     // Mesures (mode test et tests automatiques)
     private int frames, slowFrames, redraws, fixes, snapped;
@@ -237,7 +237,7 @@ final class MiniMap {
     Drive3D create3d(Context c, Drive3D.Listener l) {
         view = VIEW_REAL;
         try {
-            three = new Drive3D(c, l);
+            three = new Drive3D(c, l, source);
             startGlide();
             routeVersion = -1;
             syncRoute();
@@ -274,26 +274,38 @@ final class MiniMap {
         }
     }
 
-    /** Une image de la vue 3D : la position affichée est confiée au fil de dessin. */
-    private void render3d() {
-        if (!glide.ready()) return;
-        Nav nav = App.I.nav;
-        Render3D.View v = new Render3D.View();
-        v.lat = glide.lat();
-        v.lon = glide.lon();
-        v.head = glide.heading();
-        v.mps = glide.speed();
-        v.timeMs = glide.time();
-        v.night = night();
-        v.street = App.I.loc.street;
-        if (nav.active && nav.version == routeVersion) {
-            cut3d.cut(v.lat, v.lon, v.head, nav.segment());
-            v.routeAlong = cut3d.cutAlong();
-            if (nav.next != null && !nav.arrived) v.turnM = nav.nextM;
+    /** Le mouvement de la vue 3D, calculé sur son fil de dessin, au rythme de l'écran. */
+    private final Drive3D.Source source = new Drive3D.Source() {
+        private final double[] now = new double[5];
+        private double lastMs;
+
+        @Override public boolean advance(double ms, Render3D.View v) {
+            Glide g = glide;
+            if (destroyed || g == null) return false;
+            frames++;
+            if (lastMs != 0 && ms - lastMs > 25 && ms - lastMs < 400) slowFrames++;
+            lastMs = ms;
+            boolean busy = g.step(ms);
+            if (!g.read(now)) return false;
+            v.lat = now[0];
+            v.lon = now[1];
+            v.head = now[2];
+            v.mps = now[3];
+            v.timeMs = now[4];
+            v.night = night();
+            String st = App.I.loc.street;
+            v.street = st == null ? "" : st;
+            Nav nav = App.I.nav;
+            v.routeAlong = v.turnM = -1;
+            if (nav.active && nav.version == routeVersion) {
+                cut3d.cut(v.lat, v.lon, v.head, nav.segment());
+                v.routeAlong = cut3d.cutAlong();
+                if (nav.next != null && !nav.arrived) v.turnM = nav.nextM;
+            }
+            if (!busy) lastMs = 0;
+            return busy;
         }
-        three.show(v);
-        if (headingListener != null) headingListener.onHeading((float) v.head);
-    }
+    };
 
     void setHeadingListener(HeadingListener l) { headingListener = l; }
 
@@ -494,7 +506,9 @@ final class MiniMap {
     // ---------- Animation, au rythme de l'écran ----------
 
     private void startAnimation() {
-        if (animating || !on()) return;
+        if (!on()) return;
+        if (three != null) { three.wake(); return; } // la vue 3D s'anime sur son propre fil
+        if (animating) return;
         animating = true;
         lastFrameNs = 0;
         Choreographer.getInstance().postFrameCallback(frame);
@@ -521,12 +535,6 @@ final class MiniMap {
         }
         lastFrameNs = frameTimeNanos;
         boolean busy = glide.step(frameTimeNanos / 1e6);
-        if (three != null) {
-            render3d();
-            if (busy || !three.calm()) Choreographer.getInstance().postFrameCallback(self);
-            else { animating = false; lastFrameNs = 0; }
-            return;
-        }
         boolean placed = render();
         if (busy || !placed || mv.getModel().mapViewPosition.animationInProgress()) {
             Choreographer.getInstance().postFrameCallback(self);

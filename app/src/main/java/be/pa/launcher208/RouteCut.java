@@ -2,7 +2,7 @@ package be.pa.launcher208;
 
 /**
  * Début de la ligne bleue : il suit la voiture affichée, seulement vers l'avant (voir RouteLayer).
- * Logique pure, partagée par la carte et la vue 3D. L'état est remplacé d'un coup, jamais modifié.
+ * Logique pure, partagée par la carte et la vue 3D (qui l'appelle depuis son fil de dessin). L'état est remplacé d'un coup, jamais modifié.
  */
 final class RouteCut {
     static final class State {
@@ -18,7 +18,7 @@ final class RouteCut {
     volatile State state;
 
     /** Nouvel itinéraire (ou aucun si r est null) : ligne entière, depuis le départ. */
-    void set(Router.Route r) {
+    synchronized void set(Router.Route r) {
         state = r == null || r.lat.length < 2 ? null : new State(r.lat, r.lon, r.cum, 0, 0);
     }
 
@@ -34,7 +34,7 @@ final class RouteCut {
      * @param hint segment de l'itinéraire où la navigation voit la voiture (pour ne pas chercher partout)
      * @return vrai si la ligne a changé
      */
-    boolean cut(double lat, double lon, double head, int hint) {
+    synchronized boolean cut(double lat, double lon, double head, int hint) {
         State s = state;
         if (s == null) return false;
         int n = s.lat.length;
