@@ -1,0 +1,685 @@
+package be.pa.launcher208;
+
+import java.io.Closeable;
+import java.io.EOFException;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.zip.Inflater;
+
+/**
+ * Le monde de la vue 3D : lit une case d'environ 400 m dans le fichier préparé d'avance (outils/vue3d) et en
+ * fait des triangles prêts pour la puce graphique. Travaille sur un fil à part, jamais pendant une image.
+ * Aucun lien avec Android : vérifié aussi sur ordinateur.
+ *
+ * Positions : entiers courts, par pas de 2 cm depuis le coin sud-ouest de la case (x vers l'est, y vers le nord).
+ */
+final class World3D implements Closeable {
+    static final double DLAT = 0.0036, DLON = 0.0056, KY = 110540.0;
+    static final float UNIT = 0.02f;
+    static final int C_PATH = 7, C_RAIL = 8, C_TRAM = 9, C_STREAM = 10;
+    static final int F_ONEWAY = 1, F_BRIDGE = 2, F_TUNNEL = 4, F_J0 = 8, F_J1 = 16, F_ROUND = 32;
+    // couleurs des volumes et des zones (numéro dans la palette de Render3D)
+    static final int V_BUILDING = 0, V_FOREST = 1, V_TREE = 2, V_POLE = 3;
+    static final int L_PATH = 0, L_ROAD = 1, L_RAIL = 2, L_WATER = 3, L_MARK = 4, L_ROUTE = 5, L_TUNNEL = 6, L_MOTORWAY = 7;
+
+    private final RandomAccessFile f;
+    private final int[] keys, pos, len;
+    private final Inflater inf = new Inflater(true);
+
+    World3D(File file) throws IOException {
+        f = new RandomAccessFile(file, "r");
+        try {
+            byte[] h = new byte[8];
+            f.readFully(h);
+            ByteBuffer b = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN);
+            if (h[0] != 'L' || h[1] != '3' || h[2] != 'D' || h[3] != '1') throw new IOException("fichier 3D illisible");
+            int n = b.getInt(4);
+            if (n <= 0 || n > 2_000_000 || 8L + 12L * n > f.length()) throw new IOException("fichier 3D abîmé");
+            byte[] ix = new byte[12 * n];
+            f.readFully(ix);
+            b = ByteBuffer.wrap(ix).order(ByteOrder.LITTLE_ENDIAN);
+            keys = new int[n];
+            pos = new int[n];
+            len = new int[n];
+            for (int i = 0; i < n; i++) { keys[i] = b.getInt(); pos[i] = b.getInt(); len[i] = b.getInt(); }
+            long end = (pos[n - 1] & 0xffffffffL) + len[n - 1];
+            if (end > f.length()) throw new EOFException("fichier 3D incomplet");
+        } catch (IOException | RuntimeException e) {
+            f.close();
+            throw e;
+        }
+    }
+
+    @Override public void close() throws IOException { f.close(); inf.end(); }
+
+    int size() { return keys.length; }
+    static int key(int ix, int iy) { return iy << 16 | ix; }
+    static int ix(double lon) { return (int) Math.floor(lon / DLON); }
+    static int iy(double lat) { return (int) Math.floor(lat / DLAT); }
+    static double kx(int iy) { return 111320.0 * Math.cos(Math.toRadians((iy + 0.5) * DLAT)); }
+
+    /** Le fichier connaît-il cet endroit (Belgique) ? */
+    boolean covers(double lat, double lon) { return Arrays.binarySearch(keys, key(ix(lon), iy(lat))) >= 0; }
+
+    // ---------- Une case, prête à dessiner ----------
+
+    /** Triangles d'une case. Volumes : tampons d'au plus 60 000 sommets (numéros sur 16 bits). */
+    static final class Tile {
+        int key, ix, iy;
+        ByteBuffer groundV, groundI; int groundN;
+        ByteBuffer lineV, lineI;
+        /** Fin (dans les numéros) de : eau et chemins, routes au sol, voies ferrées, routes et voies sur pont. */
+        final int[] lineEnd = new int[4];
+        ByteBuffer markV, markI;
+        final int[] markEnd = new int[2]; // au sol, puis sur pont
+        final ArrayList<ByteBuffer> volV = new ArrayList<>(), volI = new ArrayList<>();
+        int volFar;      // dans le premier tampon : fin des gros bâtiments (les seuls dessinés au loin)
+        int buildings, trees, bytes;
+        float maxH;
+        final ArrayList<Label> labels = new ArrayList<>();
+    }
+
+    /** Un nom de rue, au milieu d'un morceau de route : position (m dans la case), direction, importance. */
+    static final class Label { String name; float x, y, dx, dy, len; int cls; }
+
+    private byte[] raw = new byte[256 * 1024];
+    private int p;
+
+    private int u8() { return raw[p++] & 255; }
+    private int var() {
+        int v = 0, s = 0, b;
+        do { b = raw[p++]; v |= (b & 127) << s; s += 7; } while (b < 0 && s < 35);
+        return v;
+    }
+    private int zz() { int v = var(); return (v >>> 1) ^ -(v & 1); }
+
+    /** Lit et prépare une case, ou null si elle est vide (hors de Belgique) ou abîmée. */
+    Tile load(int key) throws IOException {
+        int i = Arrays.binarySearch(keys, key);
+        if (i < 0) return null;
+        byte[] c = new byte[len[i]];
+        f.seek(pos[i] & 0xffffffffL);
+        f.readFully(c);
+        inf.reset();
+        inf.setInput(c);
+        int n = 0;
+        try {
+            while (!inf.finished()) {
+                if (n == raw.length) {
+                    if (n > 32 << 20) throw new IOException("case trop grosse");
+                    raw = Arrays.copyOf(raw, n * 2);
+                }
+                int r = inf.inflate(raw, n, raw.length - n);
+                if (r == 0 && (inf.needsInput() || inf.needsDictionary())) break;
+                n += r;
+            }
+        } catch (java.util.zip.DataFormatException e) {
+            throw new IOException("case abîmée");
+        }
+        p = 0;
+        Tile t = new Tile();
+        t.key = key;
+        t.ix = key & 0xffff;
+        t.iy = key >>> 16;
+        vols.clear();
+        cur = null;
+        areas(t);
+        lines(t);
+        volumes(t);
+        for (Mesh m : vols) {
+            if (m.ni == 0) continue;
+            t.volV.add(m.vb());
+            t.volI.add(m.ib());
+        }
+        for (ByteBuffer b : t.volV) t.bytes += b.capacity();
+        t.bytes += t.groundV.capacity() + t.lineV.capacity() + t.markV.capacity();
+        return t;
+    }
+
+    // ---------- Tampons qui grandissent ----------
+    static final class Mesh {
+        final int stride;
+        byte[] v;
+        short[] ix = new short[3072];
+        int nv, ni;
+        Mesh(int stride) { this.stride = stride; v = new byte[stride * 1024]; }
+        int need() {
+            int o = nv * stride;
+            if (o + stride > v.length) v = Arrays.copyOf(v, v.length * 2);
+            nv++;
+            return o;
+        }
+        void sh(int o, int x) {
+            x = x > 32767 ? 32767 : x < -32768 ? -32768 : x;
+            v[o] = (byte) x;
+            v[o + 1] = (byte) (x >> 8);
+        }
+        void tri(int a, int b, int c) {
+            if (ni + 3 > ix.length) ix = Arrays.copyOf(ix, ix.length * 2);
+            ix[ni++] = (short) a;
+            ix[ni++] = (short) b;
+            ix[ni++] = (short) c;
+        }
+        ByteBuffer vb() {
+            ByteBuffer b = ByteBuffer.allocateDirect(nv * stride).order(ByteOrder.nativeOrder());
+            b.put(v, 0, nv * stride).position(0);
+            return b;
+        }
+        ByteBuffer ib() {
+            ByteBuffer b = ByteBuffer.allocateDirect(ni * 2).order(ByteOrder.nativeOrder());
+            b.asShortBuffer().put(ix, 0, ni);
+            return b;
+        }
+    }
+
+    // ---------- Zones : eau, prés, parcs ; forêts en relief ----------
+    /** Sommet au sol : x, y, couleur, 0 (4 entiers courts). */
+    private void areas(Tile t) {
+        Mesh g = new Mesh(8);
+        int w = (int) Math.round(DLON * kx(t.iy) * 10), hgt = (int) Math.round(DLAT * KY * 10);
+        int n = var();
+        for (int a = 0; a < n; a++) {
+            int kind = u8(), nv = var();
+            int[] xs = new int[nv], ys = new int[nv];
+            int x = 0, y = 0;
+            for (int i = 0; i < nv; i++) { x += zz(); y += zz(); xs[i] = x; ys[i] = y; }
+            int nr = var();
+            int[] ends = new int[nr];
+            for (int i = 0; i < nr; i++) ends[i] = var();
+            int nt = var(), q = 0;
+            int[] tr = new int[nt * 3];
+            for (int i = 0; i < tr.length; i++) { q += zz(); tr[i] = q; }
+            if (kind != 3) {
+                if (g.nv + nv > 60000) continue;
+                int base = g.nv;
+                for (int i = 0; i < nv; i++) {
+                    int o = g.need();
+                    g.sh(o, xs[i] * 5);
+                    g.sh(o + 2, ys[i] * 5);
+                    g.sh(o + 4, kind);
+                    g.sh(o + 6, 0);
+                }
+                for (int i = 0; i < tr.length; i += 3) g.tri(base + tr[i], base + tr[i + 1], base + tr[i + 2]);
+            } else {
+                forest(xs, ys, ends, tr, w, hgt);
+            }
+        }
+        t.groundV = g.vb();
+        t.groundI = g.ib();
+        t.groundN = g.ni;
+    }
+
+    private static final int FOREST_H = 275; // 5,5 m
+
+    private void forest(int[] xs, int[] ys, int[] ends, int[] tr, int w, int h) {
+        int s = 0;
+        for (int end : ends) {
+            double ar = 0;
+            for (int i = s, j = end - 1; i < end; j = i++) ar += (double) xs[j] * ys[i] - (double) xs[i] * ys[j];
+            for (int i = s; i < end; i++) {
+                int j = i + 1 == end ? s : i + 1;
+                // bord de la case : la forêt continue à côté, pas de mur
+                if ((xs[i] <= 1 && xs[j] <= 1) || (xs[i] >= w - 1 && xs[j] >= w - 1)
+                        || (ys[i] <= 1 && ys[j] <= 1) || (ys[i] >= h - 1 && ys[j] >= h - 1)) continue;
+                boolean ccw = ar > 0 == (s == 0); // contour extérieur dans un sens, clairières dans l'autre
+                if (ccw) wall(xs[i] * 5, ys[i] * 5, xs[j] * 5, ys[j] * 5, FOREST_H, xs[i] * 5, ys[i] * 5, V_FOREST);
+                else wall(xs[j] * 5, ys[j] * 5, xs[i] * 5, ys[i] * 5, FOREST_H, xs[i] * 5, ys[i] * 5, V_FOREST);
+            }
+            s = end;
+        }
+        room(xs.length);
+        int base = cur.nv;
+        for (int i = 0; i < xs.length; i++) vert(xs[i] * 5, ys[i] * 5, FOREST_H, 0, 0, 127, V_FOREST, xs[i] * 5, ys[i] * 5);
+        for (int i = 0; i < tr.length; i += 3) {
+            int a = tr[i], b = tr[i + 1], c = tr[i + 2];
+            long cr = (long) (xs[b] - xs[a]) * (ys[c] - ys[a]) - (long) (xs[c] - xs[a]) * (ys[b] - ys[a]);
+            if (cr > 0) cur.tri(base + a, base + b, base + c);
+            else cur.tri(base + a, base + c, base + b);
+        }
+    }
+
+    // ---------- Volumes ----------
+    private final ArrayList<Mesh> vols = new ArrayList<>();
+    private Mesh cur;
+
+    private void room(int nv) {
+        if (cur == null || cur.nv + nv > 60000) { cur = new Mesh(16); vols.add(cur); }
+    }
+
+    /** Sommet : x, y, z, centre x, centre y (courts), normale x, y, z, couleur (octets), 2 octets libres. */
+    private void vert(int x, int y, int z, int nx, int ny, int nz, int col, int cx, int cy) {
+        int o = cur.need();
+        cur.sh(o, x);
+        cur.sh(o + 2, y);
+        cur.sh(o + 4, z);
+        cur.sh(o + 6, col);
+        cur.sh(o + 8, cx);
+        cur.sh(o + 10, cy);
+        cur.v[o + 12] = (byte) nx;
+        cur.v[o + 13] = (byte) ny;
+        cur.v[o + 14] = (byte) nz;
+        cur.v[o + 15] = 0;
+    }
+
+    /** Mur de a vers b (contour dans le sens inverse des aiguilles d'une montre : l'extérieur est à droite). */
+    private void wall(int ax, int ay, int bx, int by, int h, int cx, int cy, int col) {
+        double dx = bx - ax, dy = by - ay, l = Math.sqrt(dx * dx + dy * dy);
+        if (l < 1) return;
+        int nx = (int) Math.round(dy / l * 127), ny = (int) Math.round(-dx / l * 127);
+        room(4);
+        int b = cur.nv;
+        vert(ax, ay, 0, nx, ny, 0, col, cx, cy);
+        vert(bx, by, 0, nx, ny, 0, col, cx, cy);
+        vert(bx, by, h, nx, ny, 0, col, cx, cy);
+        vert(ax, ay, h, nx, ny, 0, col, cx, cy);
+        cur.tri(b, b + 1, b + 2);
+        cur.tri(b, b + 2, b + 3);
+    }
+
+    private static final int MAX_TREES = 260;
+    /** Feuillage d'un arbre : 6 côtés, 3 étages et une pointe (19 sommets). */
+    private static final double[][] HEX = new double[6][2];
+    static { for (int i = 0; i < 6; i++) { HEX[i][0] = Math.cos(i * Math.PI / 3); HEX[i][1] = Math.sin(i * Math.PI / 3); } }
+
+    private void tree(int x, int y) {
+        int hs = (x * 7919 ^ y * 104729) & 0x7fffffff;
+        double r = (1.7 + (hs % 100) / 100.0 * 1.1) * 50, h = (5.2 + (hs / 100 % 100) / 100.0 * 2.8) * 50;
+        room(20);
+        int b = cur.nv;
+        for (int k = 0; k < 3; k++) {
+            double rr = r * CROWN[k][0], z = h * CROWN[k][1];
+            for (double[] c : HEX) vert(x + (int) (c[0] * rr), y + (int) (c[1] * rr), (int) z, (int) (c[0] * CROWN[k][2]), (int) (c[1] * CROWN[k][2]), (int) CROWN[k][3], V_TREE, x, y);
+        }
+        vert(x, y, (int) h, 0, 0, 127, V_TREE, x, y);
+        for (int i = 0; i < 6; i++) {
+            int j = (i + 1) % 6;
+            for (int k = 0; k < 12; k += 6) {
+                cur.tri(b + k + i, b + k + j, b + k + 6 + j);
+                cur.tri(b + k + i, b + k + 6 + j, b + k + 6 + i);
+            }
+            cur.tri(b + 12 + i, b + 12 + j, b + 18);
+        }
+    }
+
+    /** Étages du feuillage : rayon, hauteur, normale (à plat, vers le haut). */
+    private static final double[][] CROWN = {{0.62, 0.22, 100, -70}, {1, 0.52, 120, 20}, {0.72, 0.85, 80, 95}};
+
+    private void box(int x, int y, int z0, int z1, int r, int col) {
+        int[][] c = {{x - r, y - r}, {x + r, y - r}, {x + r, y + r}, {x - r, y + r}};
+        for (int i = 0; i < 4; i++) {
+            int[] a = c[i], b = c[(i + 1) % 4];
+            int o = cur == null ? 0 : cur.nv;
+            room(8);
+            o = cur.nv;
+            wall(a[0], a[1], b[0], b[1], z1, x, y, col);
+            if (cur.nv == o + 4) { cur.sh(o * 16 + 4, z0); cur.sh((o + 1) * 16 + 4, z0); }
+        }
+        room(4);
+        int o = cur.nv;
+        for (int[] q : c) vert(q[0], q[1], z1, 0, 0, 127, col, x, y);
+        cur.tri(o, o + 1, o + 2);
+        cur.tri(o, o + 2, o + 3);
+    }
+
+    private void volumes(Tile t) {
+        int np = var();
+        int[] px = new int[np], py = new int[np], pk = new int[np];
+        for (int i = 0; i < np; i++) { pk[i] = u8(); px[i] = var() * 5; py[i] = var() * 5; }
+        // les bâtiments d'abord, du plus gros au plus petit : au loin, on n'envoie que le début
+        ArrayList<Mesh> forests = new ArrayList<>(vols);
+        vols.clear();
+        cur = null;
+        int nb = var();
+        t.buildings = nb;
+        int[] xs = new int[128], ys = new int[128];
+        boolean[] hid = new boolean[128];
+        boolean far = true;
+        for (int i = 0; i < nb; i++) {
+            int h = var() * 10, n = var();
+            if (n > xs.length) { xs = new int[n]; ys = new int[n]; hid = new boolean[n]; }
+            for (int q = 0; q < n; q += 7) {
+                int m = u8();
+                for (int z = q; z < Math.min(q + 7, n); z++) hid[z] = (m >> (z - q) & 1) != 0;
+            }
+            int x = 0, y = 0;
+            long sx = 0, sy = 0, ar = 0;
+            for (int q = 0; q < n; q++) {
+                x += zz();
+                y += zz();
+                xs[q] = x * 10;
+                ys[q] = y * 10;
+                sx += xs[q];
+                sy += ys[q];
+            }
+            for (int q = 0, j = n - 1; q < n; j = q++) ar += (long) xs[j] * ys[q] - (long) xs[q] * ys[j];
+            int cx = (int) (sx / n), cy = (int) (sy / n);
+            double m3 = Math.abs(ar) * 0.5 * UNIT * UNIT * h * UNIT;
+            if (far && (m3 < 900 || vols.size() > 1)) { far = false; t.volFar = vols.isEmpty() ? 0 : vols.get(0).ni; }
+            t.maxH = Math.max(t.maxH, h * UNIT);
+            boolean ccw = ar >= 0;
+            for (int q = 0; q < n; q++) {
+                if (hid[q]) continue;
+                int j = q + 1 == n ? 0 : q + 1;
+                if (ccw) wall(xs[q], ys[q], xs[j], ys[j], h, cx, cy, V_BUILDING);
+                else wall(xs[j], ys[j], xs[q], ys[q], h, cx, cy, V_BUILDING);
+            }
+            room(n);
+            int b = cur.nv;
+            for (int q = 0; q < n; q++) vert(xs[q], ys[q], h, 0, 0, 127, V_BUILDING, cx, cy);
+            ear(xs, ys, n, b, ccw);
+        }
+        if (far) t.volFar = vols.isEmpty() ? 0 : vols.get(0).ni;
+        int trees = 0, step = Math.max(1, (np + MAX_TREES - 1) / MAX_TREES);
+        for (int i = 0; i < np; i++) {
+            if (pk[i] == 1) {
+                box(px[i], py[i], 0, 130, 4, V_POLE);
+                box(px[i], py[i], 125, 175, 9, V_POLE);
+            } else if (i % step == 0) { tree(px[i], py[i]); trees++; }
+        }
+        t.trees = trees;
+        vols.addAll(forests);
+        t.maxH = Math.max(t.maxH, 9);
+    }
+
+    private int[] ring = new int[128];
+
+    /** Toit : découpe d'un contour simple en triangles (« oreilles »). */
+    private void ear(int[] x, int[] y, int n, int base, boolean ccw) {
+        if (ring.length < n) ring = new int[n];
+        for (int i = 0; i < n; i++) ring[i] = ccw ? i : n - 1 - i;
+        int m = n, i = 0, tries = 0;
+        while (m > 3 && tries < m) {
+            int a = ring[(i + m - 1) % m], b = ring[i % m], c = ring[(i + 1) % m];
+            long cr = (long) (x[b] - x[a]) * (y[c] - y[a]) - (long) (x[c] - x[a]) * (y[b] - y[a]);
+            boolean ok = cr > 0;
+            for (int k = 0; ok && k < m; k++) {
+                int q = ring[k];
+                if (q == a || q == b || q == c) continue;
+                if (side(x, y, a, b, q) >= 0 && side(x, y, b, c, q) >= 0 && side(x, y, c, a, q) >= 0
+                        && !(x[q] == x[a] && y[q] == y[a]) && !(x[q] == x[c] && y[q] == y[c])) ok = false;
+            }
+            if (ok || cr == 0) {
+                if (cr > 0) cur.tri(base + a, base + b, base + c);
+                System.arraycopy(ring, i % m + 1, ring, i % m, m - i % m - 1);
+                m--;
+                i = i % (m + 1);
+                if (i >= m) i = 0;
+                tries = 0;
+            } else {
+                i = (i + 1) % m;
+                tries++;
+            }
+        }
+        // contour qui se croise (rare) : on termine en éventail
+        for (int k = 1; k + 1 < m; k++) cur.tri(base + ring[0], base + ring[k], base + ring[k + 1]);
+    }
+
+    private static long side(int[] x, int[] y, int a, int b, int q) {
+        return (long) (x[b] - x[a]) * (y[q] - y[a]) - (long) (x[q] - x[a]) * (y[b] - y[a]);
+    }
+
+    // ---------- Routes, voies, cours d'eau ----------
+
+    private static final class Road { int c, fl, lay, lanes, name; float hw, phase; float[] x, y; int n; }
+
+    private void lines(Tile t) {
+        int nn = var();
+        String[] names = new String[nn + 1];
+        for (int i = 1; i <= nn; i++) {
+            int l = var();
+            names[i] = new String(raw, p, l, java.nio.charset.Charset.forName("UTF-8"));
+            p += l;
+        }
+        int n = var();
+        Road[] rs = new Road[n];
+        for (int i = 0; i < n; i++) {
+            Road r = rs[i] = new Road();
+            r.c = u8();
+            r.fl = u8();
+            r.lay = zz();
+            r.hw = u8() / 10f;
+            r.lanes = u8();
+            r.phase = u8() / 20f;
+            r.name = var();
+            r.n = var();
+            r.x = new float[r.n];
+            r.y = new float[r.n];
+            int x = 0, y = 0;
+            for (int k = 0; k < r.n; k++) { x += zz(); y += zz(); r.x[k] = x / 10f; r.y[k] = y / 10f; }
+            if (r.c <= 6 && r.n > 2) { float[][] q = smooth(r.x, r.y, r.n); r.x = q[0]; r.y = q[1]; r.n = r.x.length; }
+            if (r.name > 0 && r.name <= nn && r.c <= 5) label(t, r, names[r.name]);
+        }
+        Mesh m = new Mesh(16), k = new Mesh(16);
+        for (int pass = 0; pass < 4; pass++) {
+            for (Road r : rs) if (pass(r) == pass && m.nv < 52000) {
+                boolean road = r.c <= 6;
+                int col = r.c == C_STREAM ? L_WATER : r.c == C_PATH ? L_PATH : !road ? L_RAIL
+                        : (r.fl & F_TUNNEL) != 0 ? L_TUNNEL : r.c == 0 ? L_MOTORWAY : L_ROAD;
+                ribbon(m, r.x, r.y, r.n, r.hw, col, road && (r.fl & F_BRIDGE) == 0 || (r.fl & F_J0) != 0,
+                        road && (r.fl & F_BRIDGE) == 0 || (r.fl & F_J1) != 0, 0);
+            }
+            t.lineEnd[pass] = m.ni;
+        }
+        for (int pass = 1; pass < 4; pass += 2) {
+            for (Road r : rs) if (r.c <= 4 && pass(r) == pass && k.nv < 52000) marks(k, r);
+            t.markEnd[pass / 2] = k.ni;
+        }
+        t.lineV = m.vb();
+        t.lineI = m.ib();
+        t.markV = k.vb();
+        t.markI = k.ib();
+    }
+
+    /**
+     * Arrondit les angles : la carte est faite de segments droits, la vraie route tourne en courbe. Chaque sommet
+     * est remplacé par un petit arc, d'au plus 7 m de part et d'autre (l'écart avec la carte reste infime).
+     */
+    static float[][] smooth(float[] x, float[] y, int n) {
+        float[] ox = new float[n * 4 + 8], oy = new float[n * 4 + 8];
+        int m = 0;
+        ox[m] = x[0];
+        oy[m++] = y[0];
+        for (int i = 1; i + 1 < n; i++) {
+            double ax = x[i - 1] - x[i], ay = y[i - 1] - y[i], bx = x[i + 1] - x[i], by = y[i + 1] - y[i];
+            double la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+            double cs = la < 0.05 || lb < 0.05 ? -1 : (ax * bx + ay * by) / (la * lb);
+            if (cs < -0.998 || cs > 0.6) { ox[m] = x[i]; oy[m++] = y[i]; continue; } // tout droit, ou épingle
+            double c = Math.min(7, Math.min(la, lb) * 0.45);
+            double px = x[i] + ax / la * c, py = y[i] + ay / la * c, qx = x[i] + bx / lb * c, qy = y[i] + by / lb * c;
+            int k = cs < -0.93 ? 1 : 2;
+            ox[m] = (float) px;
+            oy[m++] = (float) py;
+            for (int j = 1; j <= k; j++) {
+                double u = j / (k + 1.0), v = 1 - u;
+                ox[m] = (float) (v * v * px + 2 * u * v * x[i] + u * u * qx);
+                oy[m++] = (float) (v * v * py + 2 * u * v * y[i] + u * u * qy);
+                if (m > ox.length - 6) { ox = Arrays.copyOf(ox, m * 2 + 8); oy = Arrays.copyOf(oy, m * 2 + 8); }
+            }
+            ox[m] = (float) qx;
+            oy[m++] = (float) qy;
+        }
+        ox[m] = x[n - 1];
+        oy[m++] = y[n - 1];
+        return new float[][]{Arrays.copyOf(ox, m), Arrays.copyOf(oy, m)};
+    }
+
+    private static int pass(Road r) {
+        if (r.c == C_STREAM || r.c == C_PATH || (r.fl & F_TUNNEL) != 0) return (r.fl & F_BRIDGE) != 0 && r.c == C_PATH ? 3 : 0;
+        if ((r.fl & F_BRIDGE) != 0 && r.lay >= 0) return 3;
+        return r.c == C_RAIL || r.c == C_TRAM ? 2 : 1;
+    }
+
+    private static void label(Tile t, Road r, String name) {
+        float l = 0;
+        for (int i = 1; i < r.n; i++) l += Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
+        if (l < 25) return;
+        float s = l / 2;
+        for (int i = 1; i < r.n; i++) {
+            float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], d = (float) Math.hypot(dx, dy);
+            if (s <= d && d > 0) {
+                Label b = new Label();
+                b.name = name;
+                b.x = r.x[i - 1] + dx * s / d;
+                b.y = r.y[i - 1] + dy * s / d;
+                b.dx = dx / d;
+                b.dy = dy / d;
+                b.len = l;
+                b.cls = r.c;
+                t.labels.add(b);
+                return;
+            }
+            s -= d;
+        }
+    }
+
+    /** Sommet d'une ligne : x, y, écart x, y (1/8192), demi-largeur (cm), distance (dm), côté, couleur, 2 libres. */
+    private static void lv(Mesh m, float x, float y, double nx, double ny, float hw, int side, int col, float along, float unit) {
+        int o = m.need();
+        m.sh(o, Math.round(x / unit));
+        m.sh(o + 2, Math.round(y / unit));
+        m.sh(o + 4, (int) Math.round(nx * 8192));
+        m.sh(o + 6, (int) Math.round(ny * 8192));
+        m.sh(o + 8, Math.round(hw * 100));
+        m.sh(o + 10, Math.round(along * 10));
+        m.v[o + 12] = (byte) side;
+        m.v[o + 13] = (byte) col;
+        m.v[o + 14] = 0;
+        m.v[o + 15] = 0;
+    }
+
+    static void ribbon(Mesh m, float[] x, float[] y, int n, float hw, int col, boolean cap0, boolean cap1, float along) {
+        ribbon(m, x, y, n, hw, col, cap0, cap1, along, UNIT);
+    }
+
+    /** Bande le long d'une ligne, avec des angles nets s'ils sont doux, arrondis s'ils sont serrés. */
+    static void ribbon(Mesh m, float[] x, float[] y, int n, float hw, int col, boolean cap0, boolean cap1, float along, float unit) {
+        int pl = -1, pr = -1;
+        double pdx = 0, pdy = 0;
+        float s = along;
+        for (int i = 0; i + 1 < n; i++) {
+            double dx = x[i + 1] - x[i], dy = y[i + 1] - y[i], l = Math.hypot(dx, dy);
+            if (l < 0.02) continue;
+            dx /= l;
+            dy /= l;
+            if (pl < 0) {
+                if (cap0) disc(m, x[i], y[i], hw, col, s, unit);
+                pl = m.nv;
+                pr = pl + 1;
+                lv(m, x[i], y[i], -dy, dx, hw, 1, col, s, unit);
+                lv(m, x[i], y[i], dy, -dx, hw, -1, col, s, unit);
+            } else if (pdx * dx + pdy * dy > 0.8) {
+                // angle doux : les deux morceaux partagent leur bord
+                double mx = -(pdy + dy), my = pdx + dx, k = 2 / (mx * mx + my * my);
+                mx *= k;
+                my *= k;
+                int a = m.nv;
+                lv(m, x[i], y[i], mx, my, hw, 1, col, s, unit);
+                lv(m, x[i], y[i], -mx, -my, hw, -1, col, s, unit);
+                quad(m, pl, pr, a, a + 1);
+                pl = a;
+                pr = a + 1;
+            } else {
+                int a = m.nv;
+                lv(m, x[i], y[i], -pdy, pdx, hw, 1, col, s, unit);
+                lv(m, x[i], y[i], pdy, -pdx, hw, -1, col, s, unit);
+                quad(m, pl, pr, a, a + 1);
+                disc(m, x[i], y[i], hw, col, s, unit);
+                pl = m.nv;
+                pr = pl + 1;
+                lv(m, x[i], y[i], -dy, dx, hw, 1, col, s, unit);
+                lv(m, x[i], y[i], dy, -dx, hw, -1, col, s, unit);
+            }
+            pdx = dx;
+            pdy = dy;
+            s += (float) l;
+        }
+        if (pl < 0) return;
+        int a = m.nv;
+        lv(m, x[n - 1], y[n - 1], -pdy, pdx, hw, 1, col, s, unit);
+        lv(m, x[n - 1], y[n - 1], pdy, -pdx, hw, -1, col, s, unit);
+        quad(m, pl, pr, a, a + 1);
+        if (cap1) disc(m, x[n - 1], y[n - 1], hw, col, s, unit);
+    }
+
+    private static void quad(Mesh m, int l0, int r0, int l1, int r1) {
+        m.tri(l0, r0, r1);
+        m.tri(l0, r1, l1);
+    }
+
+    static void disc(Mesh m, float x, float y, float hw, int col, float s, float unit) {
+        int k = hw > 1.2f ? 12 : 6, b = m.nv;
+        lv(m, x, y, 0, 0, hw, 0, col, s, unit);
+        for (int i = 0; i < k; i++) {
+            double a = i * 2 * Math.PI / k;
+            lv(m, x, y, Math.cos(a), Math.sin(a), hw, 1, col, s, unit);
+        }
+        for (int i = 0; i < k; i++) m.tri(b, b + 1 + i, b + 1 + (i + 1) % k);
+    }
+
+    // ---------- Marquages au sol ----------
+    private static final float DASH = 3f, PERIOD = 12f;
+
+    private static void marks(Mesh m, Road r) {
+        boolean ow = (r.fl & F_ONEWAY) != 0;
+        int lanes = r.lanes;
+        if ((r.fl & F_ROUND) != 0) return;
+        float len = 0;
+        for (int i = 1; i < r.n; i++) len += Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
+        float trim = r.hw + 5;
+        float a = (r.fl & F_J0) != 0 ? trim : 0, b = len - ((r.fl & F_J1) != 0 ? trim : 0);
+        if (b - a < 4) return;
+        float usable = r.c <= 1 ? r.hw - 0.9f : r.hw - 0.3f;
+        if (r.c <= 1) { // bords continus des grandes routes
+            line(m, r, a, b, usable, 0.11f, false);
+            line(m, r, a, b, -usable, 0.11f, false);
+        }
+        if (lanes < 2 && (ow || r.hw < 2.7f)) return;
+        if (lanes < 2) lanes = 2;
+        float lw = 2 * usable / lanes;
+        for (int k = 1; k < lanes; k++) {
+            float off = -usable + k * lw;
+            boolean mid = !ow && k * 2 == lanes;
+            if (mid && lanes >= 4) {
+                line(m, r, a, b, off - 0.14f, 0.07f, false);
+                line(m, r, a, b, off + 0.14f, 0.07f, false);
+            } else line(m, r, a, b, off, 0.08f, true);
+        }
+    }
+
+    /** Ligne blanche entre les distances a et b, décalée de off mètres du milieu, continue ou en tirets. */
+    private static void line(Mesh m, Road r, float a, float b, float off, float hw, boolean dashed) {
+        float s = 0;
+        float[] x = new float[2], y = new float[2];
+        for (int i = 1; i < r.n; i++) {
+            float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], l = (float) Math.hypot(dx, dy);
+            if (l < 0.02f) continue;
+            dx /= l;
+            dy /= l;
+            float ox = r.x[i - 1] - dy * off, oy = r.y[i - 1] + dx * off;
+            float u = Math.max(a, s), v = Math.min(b, s + l);
+            if (!dashed) {
+                if (v > u) seg(m, x, y, ox, oy, dx, dy, u - s, v - s, hw);
+            } else {
+                float k = (float) Math.floor((u + r.phase) / PERIOD) * PERIOD - r.phase;
+                for (; k < v; k += PERIOD) {
+                    float e = Math.max(k, u), g = Math.min(k + DASH, v);
+                    if (g - e > 0.1f && m.nv < 59000) seg(m, x, y, ox, oy, dx, dy, e - s, g - s, hw);
+                }
+            }
+            s += l;
+        }
+    }
+
+    private static void seg(Mesh m, float[] x, float[] y, float ox, float oy, float dx, float dy, float a, float b, float hw) {
+        x[0] = ox + dx * a;
+        y[0] = oy + dy * a;
+        x[1] = ox + dx * b;
+        y[1] = oy + dy * b;
+        ribbon(m, x, y, 2, hw, L_MARK, false, false, 0);
+    }
+}

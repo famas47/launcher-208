@@ -17,27 +17,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  batiments:
+  donnees:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Bâtiments de Belgique (EUBUCCO v0.2)
+      - name: Installer les outils
+        run: pip install --quiet pyarrow numpy shapely pyproj osmium mapbox_earcut
+      - name: Télécharger les bâtiments (EUBUCCO v0.2) et la carte (OpenStreetMap)
         run: |
-          pip install --quiet pyarrow numpy shapely pyproj
           mkdir -p bat
           for r in BE10 BE21 BE22 BE23 BE24 BE25 BE31 BE32 BE33 BE34 BE35; do
             curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "bat/$r.parquet" \
               "https://s3.eubucco.com/eubucco/v0.2/buildings/parquet/nuts_id=$r/$r.parquet"
           done
-          ls -l bat
-          python3 outils/vue3d/examiner.py bat | tee examen.txt
-      - name: Brouillon privé (examen et extrait de Mons)
+          for url in https://download.geofabrik.de/europe/belgium-latest.osm.pbf \
+                     https://download.openstreetmap.fr/extracts/europe/belgium-latest.osm.pbf; do
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 10 -o belgium.osm.pbf "$url" && break
+          done
+          ls -l bat belgium.osm.pbf; free -g; nproc
+      - name: Fabriquer le fichier de la vue 3D
+        run: |
+          (while sleep 60; do free -m | awk 'NR==2{print "mémoire utilisée", $3, "Mo"}'; done) & S=$!
+          python3 -u outils/vue3d/construire3d.py belgium.osm.pbf bat belgique-3d.bin 2>&1 | tee journal-3d.txt
+          kill $S || true
+          ls -l belgique-3d.bin
+      - name: Publier pour l'autoradio
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/${{ github.repository }}/releases?per_page=100" \
-            --jq '.[] | select(.draft and (.tag_name | startswith("vue3d-essai-"))) | .id' |
-          while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/releases/$id"; done || true
-          gh release create "vue3d-essai-${{ github.run_number }}" --draft --target "${{ github.sha }}" \
-            --title "Vue 3D : essai ${{ github.run_number }}" --notes "Fichiers d'essai (privés)." examen.txt extrait-*.parquet
+          gh release view vue3d-donnees >/dev/null 2>&1 || \
+            gh release create vue3d-donnees --prerelease --latest=false --title "Données de la vue 3D (Belgique)" \
+              --notes "Routes, eau, verdure, arbres et bâtiments de Belgique pour la vue 3D du Launcher 208. Routes, eau, verdure : © contributeurs OpenStreetMap (ODbL, https://www.openstreetmap.org/copyright). Bâtiments : EUBUCCO v0.2 (ODbL, https://eubucco.com), à partir des données officielles de Flandre, de Wallonie et de Bruxelles, complétées par OpenStreetMap et Microsoft. Fabriquées par outils/vue3d/construire3d.py. Fichier dérivé sous licence ODbL."
+          gh release upload vue3d-donnees belgique-3d.bin journal-3d.txt --clobber
