@@ -247,7 +247,7 @@ final class MiniMap {
             fixes++;
             if (!P.mapSnap() || bgH == null) {
                 double[][] np = mps >= Glide.STOP_MPS ? App.I.nav.pathAhead(lat, lon, aheadM(mps)) : null;
-                if (np != null) glide.onFix(monoMs, np[0][0], np[1][0], mps, measured, bearing, bearingOk, np[0], np[1]);
+                if (np != null) glide.onFix(monoMs, np[0][0], np[1][0], mps, measured, bearing, bearingOk, np[0], np[1], true);
                 else glide.onFix(monoMs, lat, lon, mps, measured, bearing, bearingOk, null, null);
                 startAnimation();
                 return;
@@ -321,7 +321,7 @@ final class MiniMap {
         if (np != null && res != null && res.dist + 10 < App.I.nav.aheadD) np = null;
         if (np != null) {
             snapped++;
-            glide.onFix(f[0], np[0][0], np[1][0], f[3], measured, f[4], bOk, np[0], np[1]);
+            glide.onFix(f[0], np[0][0], np[1][0], f[3], measured, f[4], bOk, np[0], np[1], true);
         } else if (res != null) {
             snapped++;
             glide.onFix(f[0], res.lat, res.lon, f[3], measured, f[4], bOk,

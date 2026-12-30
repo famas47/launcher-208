@@ -1,5 +1,6 @@
 package be.pa.launcher208;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Looper;
@@ -24,6 +25,7 @@ import java.util.Locale;
  *
  * Tout est écrit de façon synchrone et sans jamais lancer d'erreur soi-même.
  */
+@SuppressLint("ApplySharedPref") // écrit tout de suite : l'appli peut s'arrêter juste après
 final class CrashLog {
     static final String AREA_MAP = "carte", AREA_NAV = "navigation", AREA_OTHER = "autre";
     private static final String PREFS = "plantages";

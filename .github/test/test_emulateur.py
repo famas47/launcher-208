@@ -391,7 +391,9 @@ def simu(nom, hz=1, coller=1, video=False, captures=False, retard=0, nmea=0, pan
     adb('emu geo fix 3.9517 50.4542')
     time.sleep(1.5)
     hook(coller=coller, carte_vue=0, carte_couleurs=0)
-    avant = len(re.findall(r'simu (?:fin|arrêté|remplacé)', adb('logcat -d -s Test208:I')))
+    t = adb('logcat -d -s Test208:I')
+    avant = len(re.findall(r'simu (?:fin|arrêté|remplacé)', t))
+    tun0 = t.count('simu tunnel : début')
     gfx_reset()
     hook(simu_retard=retard, simu_nmea=nmea, simu_panne=panne, simu=hz)
     rec = None
@@ -407,7 +409,7 @@ def simu(nom, hz=1, coller=1, video=False, captures=False, retard=0, nmea=0, pan
             shot('27-simu-%s-%d' % (nom, n + 1), 0)
             n += 1
         t = adb('logcat -d -s Test208:I')
-        if panne == 2 and n == 0 and 'simu tunnel : début' in t:
+        if panne == 2 and n == 0 and t.count('simu tunnel : début') > tun0:
             shot('27t-tunnel-signal-perdu', 4)  # pendant les 15 s sans GPS
             n = 1
         m = re.findall(r'(simu (?:fin|arrêté|remplacé).*)', t)
@@ -420,10 +422,10 @@ def simu(nom, hz=1, coller=1, video=False, captures=False, retard=0, nmea=0, pan
     log('  [%s] %s' % (nom, fin if fin else '(pas de fin après 260 s)'))
     va = re.findall(r'(vitesse affichée : .*)', t)
     log('  [%s] %s' % (nom, va[-1] if va else '(vitesse affichée non mesurée)'))
-    for motif in (r'(pannes GPS : .*)', r'(tunnel de 15 s.*)'):
-        x = re.findall(motif, t)
-        if panne and x:
-            log('  [%s] %s' % (nom, x[-1]))
+    motif = {1: r'(pannes GPS : .*)', 2: r'(tunnel de 15 s.*)'}.get(panne)
+    x = re.findall(motif, t) if motif else []
+    if x:
+        log('  [%s] %s' % (nom, x[-1]))
     gfx('trajet simulé ' + nom)
     if rec:
         try:
@@ -571,6 +573,39 @@ if all(os.path.exists(f) for f in NAVF):
     hook(nav_arreter=1)
     hook(vitesse=-1)
     time.sleep(1)
+
+    if API >= 34:
+        # Tunnel pendant la navigation : 15 s sans GPS, la voiture doit continuer sur l'itinéraire
+        log('  -- tunnel pendant la navigation (15 s sans GPS) --')
+        adb('emu geo fix 3.9517 50.4542')
+        time.sleep(2)
+        hook(nav_chercher='hopital mons')
+        time.sleep(3)
+        hook(nav_choisir=0)
+        time.sleep(5)
+        hook(nav_demarrer=1)
+        time.sleep(3)
+        t = adb('logcat -d -s Test208:I')
+        avant = len(re.findall(r'simu (?:fin|arrêté|remplacé)', t))
+        tun0 = t.count('simu tunnel : début')
+        hook(simu=1, simu_panne=2)
+        t0 = time.time()
+        vu = False
+        while time.time() - t0 < 220:
+            time.sleep(3)
+            t = adb('logcat -d -s Test208:I')
+            if not vu and t.count('simu tunnel : début') > tun0:
+                vu = True
+                shot('29t-nav-tunnel', 5)
+            m = re.findall(r'(simu (?:fin|arrêté|remplacé).*)', t)
+            if len(m) > avant:
+                log('  ' + m[-1][:400])
+                x = re.findall(r'(tunnel de 15 s.*)', t)
+                log('  ' + (x[-1] if x else '(tunnel : pas de mesure)'))
+                break
+        hook(nav_arreter=1)
+        hook(vitesse=-1)
+        time.sleep(1)
 else:
     log('\n--- Navigation : données absentes, test sauté ---')
 
@@ -875,59 +910,48 @@ phase('solidité')
 adb('shell settings put global hide_error_dialogs 1')
 hook(plantages_effacer=1)
 time.sleep(1)
-p_avant = pid()
+
+def meme(p, quoi):
+    """Même processus qu'avant l'essai : l'appli n'a pas planté."""
+    q = pid()
+    log('  %s :' % quoi, 'l\'appli continue (même processus)' if q == p else 'PLANTAGE (processus %s → %s)' % (p, q))
+    return q
+
 
 # 1. trames et positions GPS absurdes (NaN, 0,0, hors de la Terre, sauts de 5 km, trames abîmées...)
+p_ = pid()
 hook(gps_chaos=1)
 time.sleep(2)
 c = re.findall(r'chaos GPS : (.*)', adb('logcat -d -s Test208:I'))
 log('  GPS absurde :', c[-1] if c else '(pas de réponse)')
-log('  processus après le GPS absurde :', 'le même (pas de plantage)' if pid() == p_avant else 'CHANGÉ (PLANTAGE)')
+p_ = meme(p_, 'après le GPS absurde')
 
-# 2. GPS coupé dans les réglages d'Android, puis rallumé
-def gps_actif(on):
-    r = adb('shell cmd location set-location-enabled %s' % ('true' if on else 'false'))
-    if 'Unknown' in r or 'rror' in r or 'not' in r.lower():
-        adb('shell settings put secure location_mode %d' % (3 if on else 0))
-gps_actif(False)
-time.sleep(3)
-hook(vitesse=50)
-shot('31-gps-coupe-conduite', 3)
-e1 = etat('GPS coupé')
-gps_actif(True)
-time.sleep(3)
-adb('emu geo fix 3.9517 50.4542')
-time.sleep(3)
-e2 = etat('GPS rallumé')
-hook(vitesse=-1)
-log('  GPS coupé vu par l\'appli :', 'oui' if 'gps_coupe=oui' in e1 else 'non', '| rallumé :', 'oui' if 'gps_coupe=non' in e2 else 'non')
-log('  processus après GPS coupé/rallumé :', 'le même' if pid() == p_avant else 'CHANGÉ (PLANTAGE)')
-
-# 3. erreur dans un fil d'arrière-plan : l'appli doit continuer (même processus)
+# 2. erreur dans un fil d'arrière-plan : l'appli doit continuer (même processus)
 hook(plantage=2)
 time.sleep(2)
 e3 = etat('après une erreur en arrière-plan')
-log('  erreur en arrière-plan :', 'rattrapée, l\'appli continue' if pid() == p_avant else 'PLANTAGE')
+p_ = meme(p_, 'après une erreur en arrière-plan')
 
-# 4. mémoire presque pleine (Android demande de libérer de la mémoire)
+# 3. mémoire presque pleine (Android demande de libérer de la mémoire)
 for lvl in ('RUNNING_LOW', 'RUNNING_CRITICAL'):
     adb('shell am send-trim-memory %s %s' % (PKG, lvl))
     time.sleep(1.5)
-log('  mémoire presque pleine (avertissements d\'Android) :', 'l\'appli continue' if pid() == p_avant else 'PLANTAGE')
+p_ = meme(p_, 'mémoire presque pleine (avertissements d\'Android)')
 
-# 5. deux plantages volontaires « dans la carte » en moins de 5 minutes : mode sans échec (carte en pause)
+# 4. deux plantages volontaires « dans la carte » en moins de 5 minutes : mode sans échec (carte en pause)
+# (plus d'une minute entre deux plantages, comme dans la vraie vie : Android traite à part une appli qui
+# plante deux fois en moins d'une minute)
 def relance():
     time.sleep(4)
     adb('shell am start -W -n ' + ACT)
     time.sleep(3)
-# (plus d'une minute entre deux plantages, comme dans la vraie vie : Android traite à part une appli qui
-# plante deux fois en moins d'une minute)
 for k in (1, 2):
     if k == 2:
         time.sleep(62)
+    q = pid()
     hook(plantage=3)
     relance()
-    log('  plantage volontaire %d de la carte : appli relancée' % k, '(processus %s)' % pid())
+    log('  plantage volontaire %d de la carte : appli relancée' % k, '(processus %s → %s)' % (q, pid()))
 e5 = etat('après 2 plantages volontaires de la carte')
 log('  mode sans échec :', 'carte en pause' if 'pause=la_carte' in e5 else ('NON ACTIVÉ' if 'pause=non' in e5 else e5[:80]),
     '| plantages notés :', (re.findall(r'plantages=(\d+)', e5) or ['?'])[-1])
@@ -947,14 +971,14 @@ hook(vitesse=50)
 shot('35-apres-reactivation-conduite', 4)
 hook(vitesse=-1)
 
-# 6. un seul plantage (ailleurs que la carte) : relance sans mode sans échec
+# 5. un seul plantage (ailleurs que la carte) : relance sans mode sans échec
 time.sleep(62)
 hook(plantage=1)
 relance()
 e7 = etat('après 1 plantage volontaire')
 log('  après un seul plantage :', 'pas de mode sans échec' if 'pause=non' in e7 else 'MODE SANS ÉCHEC À TORT')
 
-# 7. appli arrêtée par Android en arrière-plan (manque de mémoire), puis retour à l'accueil
+# 6. appli arrêtée par Android en arrière-plan (manque de mémoire), puis retour à l'accueil
 adb('shell am start -W -a android.settings.SETTINGS')
 time.sleep(2)
 adb('shell am kill ' + PKG)
@@ -963,8 +987,33 @@ adb('shell input keyevent KEYCODE_HOME')
 time.sleep(4)
 log('  arrêtée en arrière-plan puis bouton Accueil :', 'relancée' if pid() else 'PAS RELANCÉE')
 shot('36-apres-arret-arriere-plan', 1)
+
+# 7. GPS coupé dans les réglages d'Android, puis rallumé (en dernier : sur l'émulateur Android 15, le GPS
+# simulé peut bloquer tout le système quand on le coupe, ce qui n'a rien à voir avec l'appli)
+def gps_actif(on):
+    r = adb('shell cmd location set-location-enabled %s' % ('true' if on else 'false'))
+    if 'Unknown' in r or 'rror' in r or 'not' in r.lower():
+        adb('shell settings put secure location_mode %d' % (3 if on else 0))
+p_ = pid()
+gps_actif(False)
+time.sleep(3)
+hook(vitesse=50)
+shot('31-gps-coupe-conduite', 3)
+e1 = etat('GPS coupé')
+gps_actif(True)
+time.sleep(3)
+adb('emu geo fix 3.9517 50.4542')
+time.sleep(3)
+e2 = etat('GPS rallumé')
+hook(vitesse=-1)
+log('  GPS coupé vu par l\'appli :', 'oui' if 'gps_coupe=oui' in e1 else 'non', '| rallumé :', 'oui' if 'gps_coupe=non' in e2 else 'non')
+p_ = meme(p_, 'après GPS coupé puis rallumé')
 hook(plantages_effacer=1)
 time.sleep(1)
+# si le système de l'émulateur a redémarré, le launcher doit redevenir l'écran d'accueil
+adb('shell cmd package set-home-activity ' + ACT)
+adb('shell am start -W -n ' + ACT)
+time.sleep(2)
 p0 = pid()  # plantages volontaires : on compare désormais avec ce processus-ci
 
 # ---------- Stress : touchers au hasard ----------
@@ -1003,7 +1052,13 @@ ours = [i for i in fatal if any(PKG in lines[j] for j in range(i, min(i + 3, len
 # plantages volontaires du test de solidité, et erreurs d'arrière-plan rattrapées (l'appli continue)
 volontaires = [i for i in ours if any('volontaire' in lines[j] for j in range(i, min(i + 6, len(lines))))]
 fond = [i for i in ours if i not in volontaires and 'FATAL EXCEPTION: main' not in lines[i]]
-vrais = [i for i in ours if i not in volontaires and i not in fond]
+systeme = [i for i in ours if i not in volontaires and i not in fond
+           and any('DeadSystemException' in lines[j] for j in range(i, min(i + 4, len(lines))))]
+vrais = [i for i in ours if i not in volontaires and i not in fond and i not in systeme]
+mort = [l for l in lines if 'WATCHDOG KILLING SYSTEM PROCESS' in l]
+if systeme or mort:
+    log('  système Android de l\'émulateur bloqué puis redémarré : %d fois (pas l\'appli : %s)'
+        % (max(len(mort), 1), mort[0].split('Watchdog: ', 1)[-1][:120] if mort else 'DeadSystemException'))
 log('  plantages de l\'appli :', len(vrais), '(plus %d volontaires du test de solidité)' % len(volontaires))
 for i in vrais[:5]:
     log('\n'.join('    ' + lines[j] for j in range(i, min(i + 25, len(lines)))))

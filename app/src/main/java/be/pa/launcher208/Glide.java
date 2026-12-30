@@ -29,6 +29,8 @@ final class Glide {
      * de cet écart (m), elle est remise d'un coup à la bonne place plutôt que d'attendre la vraie voiture.
      */
     static final double REWIND_M = 20;
+    /** Sans navigation, la voiture sans GPS s'arrête là où la route tourne de plus que ça (carrefour probable). */
+    static final double CORNER_DEG = 45;
     /** En dessous (m/s), la voiture est considérée à l'arrêt. */
     static final double STOP_MPS = 0.7;
     /** En dessous (m/s), le cap du GPS n'est pas fiable : on garde le cap affiché. */
@@ -111,6 +113,15 @@ final class Glide {
      */
     void onFix(double ms, double lat, double lon, double mps, boolean measured, double bearing, boolean bearingOk,
                double[] pathLat, double[] pathLon) {
+        onFix(ms, lat, lon, mps, measured, bearing, bearingOk, pathLat, pathLon, false);
+    }
+
+    /**
+     * @param onRoute vrai si la route devant est l'itinéraire de la navigation (la voiture va vraiment par là) ;
+     *                faux si c'est seulement la route la plus droite devant elle (elle peut tourner au carrefour)
+     */
+    void onFix(double ms, double lat, double lon, double mps, boolean measured, double bearing, boolean bearingOk,
+               double[] pathLat, double[] pathLon, boolean onRoute) {
         if (Double.isNaN(lat0) || Math.abs(lat - lat0) > 0.05 || Math.abs(lon - lon0) > 0.07) origin(lat, lon);
         // 1. Où la voiture devrait être maintenant, d'après les positions précédentes
         double dtFix = (ms - fixMs) / 1000.0;
@@ -203,7 +214,9 @@ final class Glide {
             hv = 0;
             lastMs = ms;
         }
-        pathLeft = cum != null ? Math.max(0, cum[cum.length - 1] - s0) : 0;
+        // sans navigation, on ne sait pas si la voiture tournera au prochain carrefour : sans GPS, elle
+        // n'avance que jusqu'au premier vrai virage de la route
+        pathLeft = cum == null ? 0 : onRoute ? Math.max(0, cum[cum.length - 1] - s0) : straightFrom(s0);
         tunnelOk = !holding && fv >= TUNNEL_MIN_MPS && pathLeft >= TUNNEL_MIN_PATH;
         if (init && Math.hypot(x - fx, y - fy) > 150) {
             // grand saut (GPS retrouvé loin d'ici) : pas d'animation
@@ -219,6 +232,21 @@ final class Glide {
             vx = fv * dx0;
             vy = fv * dy0;
         }
+    }
+
+    /** Distance (m) le long de la route prévue, depuis s, jusqu'à ce qu'elle tourne de plus de CORNER_DEG. */
+    private double straightFrom(double s) {
+        int n = cum.length;
+        int i = 1;
+        while (i < n - 1 && cum[i] <= s) i++;
+        double h0 = Double.NaN;
+        for (int k = i; k < n; k++) {
+            if (cum[k] - cum[k - 1] < 1) continue; // points presque confondus : pas de direction fiable
+            double hk = Math.toDegrees(Math.atan2(px[k] - px[k - 1], py[k] - py[k - 1]));
+            if (Double.isNaN(h0)) h0 = hk;
+            else if (Math.abs(wrap(hk - h0)) > CORNER_DEG) return Math.max(0, cum[k - 1] - s);
+        }
+        return Math.max(0, cum[n - 1] - s);
     }
 
     /**

@@ -302,6 +302,7 @@ public class Fuzz {
     static void tunnel() {
         tunnel(false);
         tunnel(true);
+        tunnelCorner();
         // à l'arrêt ou sans route connue : la voiture ne part pas toute seule
         double la = 50.4542, lo = 3.9567;
         Glide s = new Glide();
@@ -310,6 +311,45 @@ public class Fuzz {
         double moved = Math.hypot((s.lat() - la) * 110540.0, (s.lon() - lo) * 111320.0 * Math.cos(Math.toRadians(la)));
         ok(moved < 1, String.format(Locale.ROOT, "voiture à l'arrêt partie seule de %.1f m", moved));
         say(String.format(Locale.ROOT, "  à l'arrêt sans GPS pendant 30 s : déplacement %.2f m", moved));
+    }
+
+    /**
+     * GPS perdu juste avant un carrefour, sans navigation : la route la plus droite tourne à angle droit à
+     * 100 m. La voiture affichée ne doit pas prendre ce virage au hasard : elle s'arrête au plus au carrefour.
+     * Avec la navigation (la route est l'itinéraire), elle le prend.
+     */
+    static void tunnelCorner() {
+        say("== GPS perdu avant un carrefour (route qui tourne à 90° à 100 m) ==");
+        double la = 50.4542, lo = 3.9567, v = 13.9;
+        for (boolean nav : new boolean[]{false, true}) {
+            Glide g = new Glide();
+            double maxN = 0, maxE = 0;
+            for (int i = 0; i <= 8; i++) {
+                double s = i * v - 111.2; // à i = 8 : 0 m, le carrefour est 100 m plus loin
+                int n = 40;
+                double[] pl = new double[n], po = new double[n];
+                for (int k = 0; k < n; k++) {
+                    double d = s + k * 10; // le long de la route : nord jusqu'à 100 m, puis est
+                    double[] p = d <= 100 ? moveM(la, lo, d, 0) : moveM(la, lo, 100, d - 100);
+                    pl[k] = p[0];
+                    po[k] = p[1];
+                }
+                g.onFix(i * 1000.0, pl[0], po[0], v, true, 0, true, pl, po, nav);
+                for (int f = 0; f < 60; f++) g.step(i * 1000.0 + f * 16.7);
+            }
+            for (int f = 0; f < 60 * 20; f++) {
+                g.step(8000 + f * 16.7);
+                maxN = Math.max(maxN, (g.lat() - la) * 110540.0);
+                maxE = Math.max(maxE, (g.lon() - lo) * 111320.0 * Math.cos(Math.toRadians(la)));
+            }
+            if (!nav) {
+                ok(maxN <= 101 && maxE < 1, String.format(Locale.ROOT, "sans navigation, la voiture a pris le virage : %.0f m au nord, %.0f m à l'est", maxN, maxE));
+                ok(maxN > 90, String.format(Locale.ROOT, "sans navigation, la voiture s'est arrêtée trop tôt : %.0f m", maxN));
+            } else {
+                ok(maxE > 50, String.format(Locale.ROOT, "avec la navigation, la voiture n'a pas suivi l'itinéraire : %.0f m à l'est", maxE));
+            }
+            say(String.format(Locale.ROOT, "  %s : avancée jusqu'à %.0f m au nord, %.0f m à l'est", nav ? "avec la navigation" : "sans navigation", maxN, maxE));
+        }
     }
 
     /** Vraie distance parcourue (m) au temps t (s) : 50 km/h, ou bouchon (ralentit à 7 km/h) dans le tunnel. */

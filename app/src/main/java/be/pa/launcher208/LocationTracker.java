@@ -357,6 +357,7 @@ final class LocationTracker implements LocationListener {
     volatile double nmeaLeadMs = -1e9;           // avance moyenne de la trame sur la position (mode test)
     volatile int nmeaCount;                      // trames de vitesse lues
 
+    @SuppressLint("MissingPermission") // appelé seulement avec l'autorisation ; refus rattrapé plus bas
     private void startNmea() {
         if (Build.VERSION.SDK_INT < 24 || nmeaCb != null || lm == null) return;
         try {

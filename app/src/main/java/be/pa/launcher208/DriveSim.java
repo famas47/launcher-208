@@ -1,5 +1,6 @@
 package be.pa.launcher208;
 
+import android.annotation.SuppressLint;
 import android.location.Location;
 import android.os.Build;
 import android.os.SystemClock;
@@ -403,6 +404,7 @@ final class DriveSim {
     }
 
     /** Abîme une position comme le font parfois les puces GPS (reflets, puce qui se trompe, valeurs impossibles). */
+    @SuppressLint("Range")
     private void spoil(Location l, int k) {
         double ang = rnd.nextDouble() * 2 * Math.PI, far = 300 + rnd.nextDouble() * 1500;
         switch (k % 7) {
@@ -415,15 +417,15 @@ final class DriveSim {
                 l.setAccuracy(900f);
                 break;
             case 2: // coordonnées impossibles
-                l.setLatitude(Double.NaN);
+                try { l.setLatitude(Double.NaN); } catch (Throwable ignored) { }
                 break;
             case 4: // « 0, 0 » : puce qui n'a rien trouvé
                 l.setLatitude(0);
                 l.setLongitude(0);
                 break;
-            case 5: // bonne position, mais vitesse et cap absurdes
-                l.setSpeed(-3f);
-                l.setBearing(725f);
+            case 5: // bonne position, mais vitesse et cap absurdes (Android 14 et plus refusent certaines valeurs)
+                try { l.setSpeed(-3f); } catch (Throwable ignored) { }
+                try { l.setBearing(725f); } catch (Throwable ignored) { }
                 break;
             default: // bonne position, vitesse énorme
                 l.setSpeed(500f);
@@ -435,6 +437,7 @@ final class DriveSim {
      * Envoie d'un coup au GPS de l'appli des trames et des positions abîmées de toutes les façons possibles
      * (tests) : rien ne doit planter, et la position affichée doit rester la bonne.
      */
+    @SuppressLint("Range")
     static String chaos() {
         LocationTracker lt = App.I.loc;
         int j0 = lt.jumps, b0 = lt.badFixes, s0 = CrashLog.softCount();
@@ -456,11 +459,12 @@ final class DriveSim {
         int n = 0;
         for (int i = 0; i < pos.length; i++) {
             Location l = new Location("gps");
-            l.setLatitude(pos[i][0]);
-            l.setLongitude(pos[i][1]);
-            l.setAccuracy(ext[i][0]);
-            l.setSpeed(ext[i][1]);
-            l.setBearing(ext[i][2]);
+            // Android 14 et plus refusent déjà certaines valeurs (cap NaN...) : celles-là ne peuvent pas arriver
+            try { l.setLatitude(pos[i][0]); } catch (Throwable ignored) { }
+            try { l.setLongitude(pos[i][1]); } catch (Throwable ignored) { }
+            try { l.setAccuracy(ext[i][0]); } catch (Throwable ignored) { }
+            try { l.setSpeed(ext[i][1]); } catch (Throwable ignored) { }
+            try { l.setBearing(ext[i][2]); } catch (Throwable ignored) { }
             l.setTime(i == 5 ? 0 : now);
             if (Build.VERSION.SDK_INT >= 17) l.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
             lt.simFix(l);
@@ -472,8 +476,8 @@ final class DriveSim {
         w.setLatitude(la + 0.004);
         w.setLongitude(lo);
         w.setAccuracy(2000f);
-        w.setSpeed(-1f);
-        w.setBearing(-30f);
+        try { w.setSpeed(-1f); } catch (Throwable ignored) { }
+        try { w.setBearing(-30f); } catch (Throwable ignored) { }
         w.setTime(now);
         lt.simFix(w);
         Location ok = new Location("gps");
