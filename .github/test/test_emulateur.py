@@ -1006,8 +1006,12 @@ if os.path.exists(V3D):
         hook(vitesse=50); time.sleep(3)
         hook(vitesse=-1); time.sleep(1.2)
     m1 = memory('après 12 ouvertures de la vue 3D')
-    if min(m0, m1) > 0:
-        log('  évolution : %+d Mo' % (m1 - m0))
+    for k in range(24):
+        hook(vitesse=50); time.sleep(2.5)
+        hook(vitesse=-1); time.sleep(1)
+    m2 = memory('après 36 ouvertures de la vue 3D')
+    if min(m0, m1, m2) > 0:
+        log('  évolution : %+d Mo après 12, puis %+d Mo après 24 de plus (stable = pas de fuite)' % (m1 - m0, m2 - m1))
     # hors de Belgique, puis fichier abîmé : jamais de plantage, retour à la carte normale
     adb('emu geo fix 2.3522 48.8566')
     time.sleep(4)

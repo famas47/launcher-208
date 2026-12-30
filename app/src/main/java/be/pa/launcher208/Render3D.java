@@ -142,7 +142,7 @@ final class Render3D {
             }
         } catch (InterruptedException ignored) {
         } catch (Throwable e) {
-            error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            error = "fichier abîmé, retélécharge-le dans les réglages";
             CrashLog.soft("vue 3D (fichier)", e);
         } finally {
             synchronized (worldLock) { world = null; }
@@ -933,7 +933,9 @@ final class Render3D {
             c.sx = prj[0];
             c.sy = prj[1];
             float half = 0.05f + Math.min(30, c.name.length()) * 0.0118f * 712 / Math.max(300, w); // demi-largeur du panneau
-            if (Math.abs(c.sx) + half > 0.98f || c.sy > 0.62) continue; // sous la vitesse et l'heure
+            if (Math.abs(c.sx) + half > 0.98f || c.sy > 0.62) continue;
+            if (c.sy > 0.36 && c.sx - half < -0.18) continue;      // sous le chiffre de la vitesse
+            if (c.sy > 0.40 && c.sx + half > 0.66) continue;       // sous le panneau de limitation // sous la vitesse et l'heure
             if (Math.abs(c.sx) < 0.24 && c.sy < -0.12) continue;  // jamais sur la voiture
             boolean free = true;
             for (int j = 0; j < i && free; j++) {

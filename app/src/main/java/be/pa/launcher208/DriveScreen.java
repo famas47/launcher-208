@@ -190,11 +190,11 @@ final class DriveScreen extends Screen {
         View veil = new View(a);
         int c = n ? 0x10151E : 0xF1F5FA;
         android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xE6000000 | c, 0xB0000000 | c, c});
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xD0000000 | c, 0x78000000 | c, c});
         float rad = U.f(28);
         g.setCornerRadii(new float[]{rad, rad, rad, rad, 0, 0, 0, 0});
         veil.setBackground(g);
-        mapBox.addView(veil, U.flm(U.M, U.s(250), Gravity.TOP, 0, 0, 0, 0));
+        mapBox.addView(veil, U.flm(U.M, U.s(215), Gravity.TOP, 0, 0, 0, 0));
         mapBox.addView(new Corners(a, U.f(28)), new FrameLayout.LayoutParams(U.M, U.M));
         mapBox.addView(topBar(), U.flm(U.M, U.WR, Gravity.TOP, 24, 18, 24, 0));
 

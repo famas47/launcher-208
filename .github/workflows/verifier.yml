@@ -69,7 +69,7 @@ jobs:
 
   emulateur:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +95,7 @@ jobs:
         run: gradle --no-daemon assembleRelease
 
       - name: Télécharger la carte de Belgique
-        run: curl -fsSL --retry 3 -o belgium.map https://download.mapsforge.org/maps/v5/europe/belgium.map && ls -l belgium.map
+        run: curl -fsSL --retry 8 --retry-all-errors --retry-delay 10 -C - -o belgium.map https://download.mapsforge.org/maps/v5/europe/belgium.map && ls -l belgium.map
 
       - name: Télécharger les données de navigation (routes et adresses de Belgique)
         run: |
