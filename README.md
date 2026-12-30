@@ -30,5 +30,6 @@ Réglages du launcher → **Revenir à l'écran d'origine**. Rien n'est effacé.
 
 - Modèle 3D « Peugeot 208 2017 » par luizantonix, licence CC BY-NC-SA.
 - Cartes © les contributeurs d'OpenStreetMap ; fichiers de carte Mapsforge (download.mapsforge.org).
+- Vue 3D : bâtiments [EUBUCCO](https://eubucco.com) v0.2 (ODbL), à partir des données officielles de Flandre, de Wallonie et de Bruxelles, complétées par OpenStreetMap et Microsoft ; routes, eau et verdure OpenStreetMap (ODbL).
 - Moteur de carte [Mapsforge](https://github.com/mapsforge/mapsforge) 0.31.0, licence LGPL v3 (dossier `mapsforge/`).
 - Météo : [Open-Meteo](https://open-meteo.com).
