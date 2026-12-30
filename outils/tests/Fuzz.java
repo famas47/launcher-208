@@ -303,6 +303,7 @@ public class Fuzz {
         tunnel(false);
         tunnel(true);
         tunnelCorner();
+        tunnelCurve();
         // à l'arrêt ou sans route connue : la voiture ne part pas toute seule
         double la = 50.4542, lo = 3.9567;
         Glide s = new Glide();
@@ -350,6 +351,35 @@ public class Fuzz {
             }
             say(String.format(Locale.ROOT, "  %s : avancée jusqu'à %.0f m au nord, %.0f m à l'est", nav ? "avec la navigation" : "sans navigation", maxN, maxE));
         }
+    }
+
+    /** Tunnel en longue courbe douce (90° sur 300 m), sans navigation : la voiture doit continuer dans la courbe. */
+    static void tunnelCurve() {
+        say("== Tunnel en courbe douce (90° sur 300 m), sans navigation ==");
+        double la = 50.4542, lo = 3.9567, v = 13.9, r = 300 / (Math.PI / 2);
+        Glide g = new Glide();
+        double start = 0;
+        for (int i = 0; i <= 5; i++) {
+            double s0 = i * v - 5 * v; // à i = 5 : début de la courbe
+            int n = 60;
+            double[] pl = new double[n], po = new double[n];
+            for (int k = 0; k < n; k++) {
+                double d = s0 + k * 6, nn, ee;
+                if (d <= 0) { nn = d; ee = 0; }
+                else { double a = Math.min(d, 300) / r; nn = r * Math.sin(a); ee = r * (1 - Math.cos(a)); if (d > 300) ee += d - 300; }
+                double[] p = moveM(la, lo, nn, ee);
+                pl[k] = p[0];
+                po[k] = p[1];
+            }
+            g.onFix(i * 1000.0, pl[0], po[0], v, true, 0, true, pl, po, false);
+            for (int f = 0; f < 60; f++) g.step(i * 1000.0 + f * 16.7);
+            start = Math.hypot((g.lat() - la) * 110540.0, (g.lon() - lo) * 111320.0 * Math.cos(Math.toRadians(la)));
+        }
+        for (int f = 0; f < 60 * 15; f++) g.step(5000 + f * 16.7);
+        double nn = (g.lat() - la) * 110540.0, ee = (g.lon() - lo) * 111320.0 * Math.cos(Math.toRadians(la));
+        double along = Math.atan2(nn, r - ee) * r; // distance parcourue dans la courbe
+        ok(along > 150, String.format(Locale.ROOT, "dans la courbe, la voiture s'est arrêtée à %.0f m", along));
+        say(String.format(Locale.ROOT, "  15 s sans GPS : %.0f m parcourus dans la courbe (vraie voiture : %.0f m)", along, 15 * v));
     }
 
     /** Vraie distance parcourue (m) au temps t (s) : 50 km/h, ou bouchon (ralentit à 7 km/h) dans le tunnel. */

@@ -58,6 +58,7 @@ final class DriveSim {
     private double gapFrom = -1, gapTo = -1;
     private int injected, jumps0, bad0;
     private boolean inTunnel;
+    private double gapTurn;
     private final ArrayList<Double> errGap = new ArrayList<>(), errAfter = new ArrayList<>();
 
     private DriveSim(double hz, boolean ecart, int lagMs, boolean nmea, int panne) {
@@ -248,9 +249,18 @@ final class DriveSim {
         jumps0 = App.I.loc.jumps;
         bad0 = App.I.loc.badFixes;
         if (panne == PANNE_TUNNEL) {
-            // le tunnel commence quand la voiture roule bien (au moins 8 s après le départ)
+            // un vrai tunnel est sur une route, pas à travers des carrefours : sans navigation, on le met là où le
+            // trajet tourne le moins pendant 15 s (au moins 8 s après le départ) ; avec la navigation, au milieu
             gapFrom = Math.max(8, Math.min(tEnd * 0.35, tEnd - 25));
+            if (!App.I.nav.active) {
+                double best = 1e9;
+                for (double t = 8; t <= tEnd - 22; t += 1) {
+                    double turn = maxTurn(t, t + 15);
+                    if (turn < best - 1) { best = turn; gapFrom = t; }
+                }
+            }
             gapTo = gapFrom + 15;
+            gapTurn = maxTurn(gapFrom, gapTo);
         }
         App.I.main.post(fixTask);
         Choreographer.getInstance().postFrameCallback(frame);
@@ -278,7 +288,11 @@ final class DriveSim {
             l.setAccuracy(5f);
             if (panne == PANNE_TUNNEL && t >= gapFrom && t < gapTo) {
                 // dans le tunnel : aucune position
-                if (!inTunnel) { inTunnel = true; Log.i("Test208", "simu tunnel : début"); }
+                if (!inTunnel) {
+                    inTunnel = true;
+                    Log.i("Test208", String.format(Locale.ROOT, "simu tunnel : début (vitesse %.1f m/s, virage max %.0f° pendant le tunnel) · carte : %s",
+                            tr[4], gapTurn, MiniMap.glideDebug()));
+                }
                 fixN++;
                 long next = t0Ns + (long) (fixN * 1e9 / hz);
                 App.I.main.postDelayed(this, Math.max(1, (next - System.nanoTime()) / 1_000_000L));
@@ -401,6 +415,17 @@ final class DriveSim {
             if (d < best) { best = d; along = r.cum[i] + tt * (r.cum[i + 1] - r.cum[i]); }
         }
         return along;
+    }
+
+    /** Plus grand changement de direction (degrés) du vrai trajet entre t1 et t2 (s), par rapport au départ. */
+    private double maxTurn(double t1, double t2) {
+        double[] a = truth(t1);
+        double h0 = Math.toDegrees(Math.atan2(a[2], a[3])), mx = 0;
+        for (double t = t1; t <= t2; t += 0.5) {
+            double[] b = truth(t);
+            mx = Math.max(mx, Math.abs(Glide.wrap(Math.toDegrees(Math.atan2(b[2], b[3])) - h0)));
+        }
+        return mx;
     }
 
     /** Abîme une position comme le font parfois les puces GPS (reflets, puce qui se trompe, valeurs impossibles). */

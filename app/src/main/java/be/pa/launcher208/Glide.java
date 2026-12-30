@@ -30,7 +30,7 @@ final class Glide {
      */
     static final double REWIND_M = 20;
     /** Sans navigation, la voiture sans GPS s'arrête là où la route tourne de plus que ça (carrefour probable). */
-    static final double CORNER_DEG = 45;
+    static final double CORNER_DEG = 45, CORNER_M = 30;
     /** En dessous (m/s), la voiture est considérée à l'arrêt. */
     static final double STOP_MPS = 0.7;
     /** En dessous (m/s), le cap du GPS n'est pas fiable : on garde le cap affiché. */
@@ -234,17 +234,29 @@ final class Glide {
         }
     }
 
-    /** Distance (m) le long de la route prévue, depuis s, jusqu'à ce qu'elle tourne de plus de CORNER_DEG. */
+    /**
+     * Distance (m) le long de la route prévue, depuis s, jusqu'au premier vrai virage : la route tourne de plus
+     * de CORNER_DEG sur moins de CORNER_M mètres (carrefour, angle de rue). Les longues courbes douces (tunnel,
+     * autoroute) ne l'arrêtent pas.
+     */
     private double straightFrom(double s) {
         int n = cum.length;
         int i = 1;
         while (i < n - 1 && cum[i] <= s) i++;
-        double h0 = Double.NaN;
+        // caps des segments rencontrés (et où ils commencent), pour comparer avec celui d'il y a CORNER_M mètres
+        double[] hs = new double[n], at = new double[n];
+        int m = 0;
         for (int k = i; k < n; k++) {
             if (cum[k] - cum[k - 1] < 1) continue; // points presque confondus : pas de direction fiable
             double hk = Math.toDegrees(Math.atan2(px[k] - px[k - 1], py[k] - py[k - 1]));
-            if (Double.isNaN(h0)) h0 = hk;
-            else if (Math.abs(wrap(hk - h0)) > CORNER_DEG) return Math.max(0, cum[k - 1] - s);
+            double start = Math.max(s, cum[k - 1]);
+            for (int j = m - 1; j >= 0; j--) {
+                if (Math.abs(wrap(hk - hs[j])) > CORNER_DEG) return Math.max(0, start - s);
+                if (start - at[j] > CORNER_M) break;
+            }
+            hs[m] = hk;
+            at[m] = start;
+            m++;
         }
         return Math.max(0, cum[n - 1] - s);
     }
@@ -315,6 +327,12 @@ final class Glide {
         if (age <= MAX_AGE) return fv;
         if (!tunnelOk || age >= TUNNEL_MAX || dist(age) >= pathLeft - 0.01) return 0;
         return age <= TUNNEL_FULL ? fv : fv * Math.exp(-(age - TUNNEL_FULL) / TUNNEL_TAU);
+    }
+
+    /** État du suivi (mode test). */
+    String debug() {
+        return String.format(java.util.Locale.ROOT, "vitesse %.1f m/s, route devant %.0f m, peut continuer %s, arrêt %s",
+                fv, pathLeft, tunnelOk ? "oui" : "non", holding ? "oui" : "non");
     }
 
     /** La voiture affichée avance sans GPS, le long de la route connue (tunnel). */

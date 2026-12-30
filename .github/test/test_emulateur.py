@@ -422,10 +422,10 @@ def simu(nom, hz=1, coller=1, video=False, captures=False, retard=0, nmea=0, pan
     log('  [%s] %s' % (nom, fin if fin else '(pas de fin après 260 s)'))
     va = re.findall(r'(vitesse affichée : .*)', t)
     log('  [%s] %s' % (nom, va[-1] if va else '(vitesse affichée non mesurée)'))
-    motif = {1: r'(pannes GPS : .*)', 2: r'(tunnel de 15 s.*)'}.get(panne)
-    x = re.findall(motif, t) if motif else []
-    if x:
-        log('  [%s] %s' % (nom, x[-1]))
+    for motif in {1: [r'(pannes GPS : .*)'], 2: [r'(simu tunnel : début.*)', r'(tunnel de 15 s.*)']}.get(panne, []):
+        x = re.findall(motif, t)
+        if x:
+            log('  [%s] %s' % (nom, x[-1]))
     gfx('trajet simulé ' + nom)
     if rec:
         try:
@@ -600,8 +600,9 @@ if all(os.path.exists(f) for f in NAVF):
             m = re.findall(r'(simu (?:fin|arrêté|remplacé).*)', t)
             if len(m) > avant:
                 log('  ' + m[-1][:400])
-                x = re.findall(r'(tunnel de 15 s.*)', t)
-                log('  ' + (x[-1] if x else '(tunnel : pas de mesure)'))
+                for motif in (r'(simu tunnel : début.*)', r'(tunnel de 15 s.*)'):
+                    x = re.findall(motif, t)
+                    log('  ' + (x[-1] if x else '(tunnel : pas de mesure)'))
                 break
         hook(nav_arreter=1)
         hook(vitesse=-1)

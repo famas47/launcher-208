@@ -118,6 +118,12 @@ final class MiniMap {
         return new double[]{m.glide.lat(), m.glide.lon(), m.glide.heading(), m.glide.time()};
     }
 
+    /** État du suivi de la voiture (mode test). */
+    static String glideDebug() {
+        MiniMap m = live;
+        return m == null ? "pas de carte" : m.glide.debug();
+    }
+
     /** Mesures de la carte affichée (ou de la dernière), pour le mode test. */
     static String statsNow() {
         MiniMap m = live;
