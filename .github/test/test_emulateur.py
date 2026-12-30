@@ -991,8 +991,9 @@ shot('36-apres-arret-arriere-plan', 1)
 # 7. GPS coupé dans les réglages d'Android, puis rallumé (en dernier : sur l'émulateur Android 15, le GPS
 # simulé peut bloquer tout le système quand on le coupe, ce qui n'a rien à voir avec l'appli)
 def gps_actif(on):
-    r = adb('shell cmd location set-location-enabled %s' % ('true' if on else 'false'))
-    if 'Unknown' in r or 'rror' in r or 'not' in r.lower():
+    if API >= 30:
+        adb('shell cmd location set-location-enabled %s' % ('true' if on else 'false'))
+    else:  # Android 10 : ancien réglage
         adb('shell settings put secure location_mode %d' % (3 if on else 0))
 p_ = pid()
 gps_actif(False)

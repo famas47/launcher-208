@@ -226,8 +226,14 @@ final class DriveScreen extends Screen {
         speed = U.tv(a, "0", 210, Pal.text, 300);
         U.spacing(speed, -9, 210);
         speed.setFontFeatureSettings("tnum"); // chiffres de même largeur : le nombre ne bouge pas
-        mid.addView(speed);
+        speed.setGravity(Gravity.CENTER_HORIZONTAL);
+        mid.addView(speed, U.lp(U.M, U.WR));
         mid.addView(U.tv(a, "km/h", 28, Pal.text2, 500), U.lpm(U.WR, U.WR, 0, 6, 0, 0));
+        // sans carte aussi : le GPS perdu est dit sous la vitesse
+        gpsMsg = U.tv(a, "", 17, 0xFFF08A1C, 600);
+        gpsMsg.setGravity(Gravity.CENTER);
+        gpsMsg.setVisibility(View.GONE);
+        mid.addView(gpsMsg, U.lpm(U.M, U.WR, 0, 4, 0, 0));
         street = U.tv(a, "", 18, Pal.text, 600);
         street.setGravity(Gravity.CENTER_VERTICAL);
         street.setBackground(U.rr(Pal.card, 23));
