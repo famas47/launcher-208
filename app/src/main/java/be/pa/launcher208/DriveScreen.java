@@ -99,6 +99,11 @@ final class DriveScreen extends Screen {
         sign.setVisibility(View.GONE);
         sp.addView(sign, U.lpm(U.s(74), U.s(74), 26, 0, 0, 30));
         c.addView(sp, U.lp(U.M, U.WR));
+        // sous la vitesse (le chiffre devient « – ») : la voiture sur la carte reste bien visible
+        gpsMsg = U.tv(a, "", 17, 0xFFF08A1C, 600);
+        gpsMsg.setGravity(Gravity.CENTER);
+        gpsMsg.setVisibility(View.GONE);
+        c.addView(gpsMsg, U.lpm(U.M, U.WR, 0, 2, 0, 0));
         c.addView(U.flexV(a));
 
         mapBox = new FrameLayout(a);
@@ -118,10 +123,6 @@ final class DriveScreen extends Screen {
         mapBox.addView(north, U.flm(U.s(42), U.s(42), Gravity.TOP | Gravity.RIGHT, 0, 12, 12, 0));
         mapTrip = pill("", 15, 600);
         mapBox.addView(mapTrip, U.flm(U.WR, U.s(40), Gravity.BOTTOM | Gravity.LEFT, 14, 0, 0, 14));
-        gpsMsg = pill("", 14, 600);
-        gpsMsg.setTextColor(0xFFF08A1C);
-        gpsMsg.setVisibility(View.GONE);
-        mapBox.addView(gpsMsg, U.flm(U.WR, U.s(36), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 64));
         // Navigation en cours : destination, distance, durée, heure d'arrivée, et bouton pour arrêter
         navBanner = U.row(a);
         navBanner.setGravity(Gravity.CENTER_VERTICAL);
