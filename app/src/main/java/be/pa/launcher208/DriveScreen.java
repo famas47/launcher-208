@@ -18,6 +18,7 @@ import org.mapsforge.map.android.view.MapView;
  */
 final class DriveScreen extends Screen {
     private TextView speed, clock, weather, street, tripKm, tripMin, mapStreet, mapTrip, radioName, radioLabel, volVal, mapMsg;
+    private TextView gpsMsg; // « Signal GPS perdu » (tunnel, parking couvert…)
     private Widgets.Bar volBar;
     private FrameLayout mapBox;
     private MiniMap mini;
@@ -117,6 +118,10 @@ final class DriveScreen extends Screen {
         mapBox.addView(north, U.flm(U.s(42), U.s(42), Gravity.TOP | Gravity.RIGHT, 0, 12, 12, 0));
         mapTrip = pill("", 15, 600);
         mapBox.addView(mapTrip, U.flm(U.WR, U.s(40), Gravity.BOTTOM | Gravity.LEFT, 14, 0, 0, 14));
+        gpsMsg = pill("", 14, 600);
+        gpsMsg.setTextColor(0xFFF08A1C);
+        gpsMsg.setVisibility(View.GONE);
+        mapBox.addView(gpsMsg, U.flm(U.WR, U.s(36), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 64));
         // Navigation en cours : destination, distance, durée, heure d'arrivée, et bouton pour arrêter
         navBanner = U.row(a);
         navBanner.setGravity(Gravity.CENTER_VERTICAL);
@@ -540,7 +545,11 @@ final class DriveScreen extends Screen {
             if (!shown || speed == null) return;
             // écran caché (CarPlay devant, autoradio en veille) : on attend sans rien calculer
             boolean visible = speed.getWindowVisibility() == View.VISIBLE && speed.isShown();
-            if (visible) updateSpeed();
+            try {
+                if (visible) updateSpeed();
+            } catch (Throwable t) {
+                CrashLog.soft("chiffre de la vitesse", t);
+            }
             speed.postDelayed(this, visible ? 100 : 500);
         }
     };
@@ -578,10 +587,24 @@ final class DriveScreen extends Screen {
         }
         if (mapTrip != null && !App.I.nav.active) U.text(mapTrip, Fmt.km(t.curKm) + " km   ·   " + Fmt.dur(mins));
         if (sign != null) sign.set(App.I.nav.limit);
+        if (gpsMsg != null) {
+            String g = gpsText(l);
+            U.text(gpsMsg, g);
+            gpsMsg.setVisibility(g.isEmpty() ? View.GONE : View.VISIBLE);
+        }
         if (radioName != null && radioPoll-- <= 0) {
             radioPoll = 3;
             updateRadio();
         }
+    }
+
+    /** Message quand le GPS ne donne plus de position : la vitesse et la carte ne sont alors plus à jour. */
+    static String gpsText(LocationTracker l) {
+        if (!l.permitted()) return "";
+        if (l.gpsOff) return "GPS coupé dans les réglages d'Android";
+        if (l.lastFixUptime == 0) return "Recherche du signal GPS…";
+        long age = android.os.SystemClock.uptimeMillis() - l.lastFixUptime;
+        return age > 3000 ? "Signal GPS perdu" : "";
     }
 
     private void updateRadio() {

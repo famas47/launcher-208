@@ -15,8 +15,20 @@ package be.pa.launcher208;
 final class Glide {
     /** Raideur des ressorts (1/s) : plus grand = rattrape plus vite, plus petit = plus doux. */
     static final double W_POS = 2.0, W_HEAD = 3.0;
-    /** Au-delà de ce délai sans nouvelle position (tunnel, GPS perdu), la voiture ralentit et s'arrête. */
+    /** Au-delà de ce délai sans nouvelle position, la voiture s'arrête (route devant inconnue)… */
     static final double MAX_AGE = 2.0;
+    /**
+     * … sauf si la route devant elle est connue (GPS perdu dans un tunnel, sous un pont) : elle continue le
+     * long de cette route, à sa vitesse pendant TUNNEL_FULL secondes, puis de plus en plus lentement, au plus
+     * TUNNEL_MAX secondes et jamais au-delà de la route connue. Le GPS retrouvé, elle rejoint doucement sa
+     * vraie position ; si elle était allée trop loin (bouchon dans le tunnel), elle y revient d'un coup.
+     */
+    static final double TUNNEL_FULL = 8, TUNNEL_TAU = 15, TUNNEL_MAX = 45, TUNNEL_MIN_MPS = 4, TUNNEL_MIN_PATH = 40;
+    /**
+     * GPS retrouvé alors que la voiture affichée est plus loin que la vraie (bouchon dans le tunnel) : au-delà
+     * de cet écart (m), elle est remise d'un coup à la bonne place plutôt que d'attendre la vraie voiture.
+     */
+    static final double REWIND_M = 20;
     /** En dessous (m/s), la voiture est considérée à l'arrêt. */
     static final double STOP_MPS = 0.7;
     /** En dessous (m/s), le cap du GPS n'est pas fiable : on garde le cap affiché. */
@@ -37,6 +49,8 @@ final class Glide {
     private double s0;                 // la position estimée, le long de la route prévue (m depuis son début)
     private double[] px, py, cum;      // route devant la voiture, depuis la position reçue (null si inconnue)
     private boolean holding;           // à l'arrêt
+    private boolean tunnelOk;          // si le GPS se tait, la voiture peut continuer le long de la route
+    private double pathLeft;           // longueur de route connue devant la position reçue (m)
     private double hx, hy;             // point d'arrêt
 
     // Ce qui est affiché
@@ -111,6 +125,7 @@ final class Glide {
         }
         // 2. La nouvelle position (et la route devant, si elle est connue)
         double mx = (lon - lon0) * kx, my = (lat - lat0) * ky;
+        boolean wasEstimating = hasFix && tunnelOk && dtFix > MAX_AGE; // la voiture avançait seule (tunnel)
         fixMs = ms;
         s0 = 0;
         px = py = cum = null;
@@ -187,13 +202,22 @@ final class Glide {
             h = bearingOk ? norm(bearing) : Math.toDegrees(Math.atan2(dx0, dy0));
             hv = 0;
             lastMs = ms;
-        } else if (Math.hypot(x - fx, y - fy) > 150) {
+        }
+        pathLeft = cum != null ? Math.max(0, cum[cum.length - 1] - s0) : 0;
+        tunnelOk = !holding && fv >= TUNNEL_MIN_MPS && pathLeft >= TUNNEL_MIN_PATH;
+        if (init && Math.hypot(x - fx, y - fy) > 150) {
             // grand saut (GPS retrouvé loin d'ici) : pas d'animation
             x = fx;
             y = fy;
             vx = fv * dx0;
             vy = fv * dy0;
             if (fv >= HEAD_MPS) { h = Math.toDegrees(Math.atan2(dx0, dy0)); hv = 0; }
+        } else if (wasEstimating && (x - fx) * dx0 + (y - fy) * dy0 > REWIND_M) {
+            // sortie de tunnel : la voiture affichée était trop en avance, elle revient à sa vraie place
+            x = fx;
+            y = fy;
+            vx = fv * dx0;
+            vy = fv * dy0;
         }
     }
 
@@ -252,10 +276,24 @@ final class Glide {
     /** Distance parcourue prévue au temps t (s depuis la dernière position) et vitesse prévue. */
     private double dist(double age) {
         if (age <= 0) return 0;
-        return fv * Math.min(age, MAX_AGE);
+        if (!tunnelOk || age <= MAX_AGE) return fv * Math.min(age, MAX_AGE);
+        double a = Math.min(age, TUNNEL_MAX);
+        double d = a <= TUNNEL_FULL ? fv * a
+                : fv * (TUNNEL_FULL + TUNNEL_TAU * (1 - Math.exp(-(a - TUNNEL_FULL) / TUNNEL_TAU)));
+        return Math.min(d, Math.max(fv * MAX_AGE, pathLeft));
     }
 
-    private double vel(double age) { return age > MAX_AGE ? 0 : fv; }
+    private double vel(double age) {
+        if (age <= MAX_AGE) return fv;
+        if (!tunnelOk || age >= TUNNEL_MAX || dist(age) >= pathLeft - 0.01) return 0;
+        return age <= TUNNEL_FULL ? fv : fv * Math.exp(-(age - TUNNEL_FULL) / TUNNEL_TAU);
+    }
+
+    /** La voiture affichée avance sans GPS, le long de la route connue (tunnel). */
+    boolean estimating(double nowMs) {
+        double age = (nowMs - fixMs) / 1000.0;
+        return hasFix && tunnelOk && age > MAX_AGE && age < TUNNEL_MAX;
+    }
 
     /** Cap prévu (degrés) autour de la distance s : direction d'une corde de part et d'autre (virages adoucis). */
     private double headAt(double s) {

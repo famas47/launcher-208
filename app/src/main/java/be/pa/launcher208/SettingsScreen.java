@@ -496,7 +496,7 @@ final class SettingsScreen extends Screen {
             String pr = d.total > 0 ? (d.done * 100 / d.total) + " % · " + (d.done >> 20) + " / " + (d.total >> 20) + " Mo" : (d.done >> 20) + " Mo";
             mapStatus.setText(d.status + " " + pr);
             mapBtn.setText("Arrêter");
-        } else if (MiniMap.available(a)) {
+        } else if (MiniMap.downloaded(a)) {
             long mb = MiniMap.file(a).length() >> 20;
             mapStatus.setText("Installée (" + mb + " Mo). " + (d.status.isEmpty() ? "Tu peux la retélécharger pour la mettre à jour." : d.status));
             mapBtn.setText("Mettre à jour (Wi-Fi)");

@@ -130,7 +130,15 @@ final class MiniMap {
         return new File(dir, "belgium.map");
     }
 
+    /** Erreur volontaire « dans la carte » (tests du mode sans échec seulement). */
+    static void testCrash() { throw new IllegalStateException("Plantage volontaire de la carte (test)"); }
+
+    /** Carte utilisable : téléchargée, et pas mise en pause par le mode sans échec. */
     static boolean available(Context c) {
+        return downloaded(c) && !CrashLog.mapPaused();
+    }
+
+    static boolean downloaded(Context c) {
         File f = file(c);
         return f.exists() && f.length() > 1000000L;
     }
@@ -229,13 +237,16 @@ final class MiniMap {
 
     // ---------- Positions GPS ----------
 
+    /** Longueur d'itinéraire donnée devant la voiture : de quoi continuer dans un tunnel (≈ 25 s de route). */
+    static double aheadM(double mps) { return Math.max(250, Math.min(700, mps * 25)); }
+
     private final LocationTracker.FixListener fixListener = new LocationTracker.FixListener() {
         @Override public void onFix(double monoMs, double lat, double lon, float mps, boolean measured, float bearing,
                                     boolean bearingOk, float accuracy) {
             if (mv == null || destroyed || (lat == 0 && lon == 0)) return;
             fixes++;
             if (!P.mapSnap() || bgH == null) {
-                double[][] np = mps >= Glide.STOP_MPS ? App.I.nav.pathAhead(lat, lon, 250) : null;
+                double[][] np = mps >= Glide.STOP_MPS ? App.I.nav.pathAhead(lat, lon, aheadM(mps)) : null;
                 if (np != null) glide.onFix(monoMs, np[0][0], np[1][0], mps, measured, bearing, bearingOk, np[0], np[1]);
                 else glide.onFix(monoMs, lat, lon, mps, measured, bearing, bearingOk, null, null);
                 startAnimation();
@@ -250,7 +261,13 @@ final class MiniMap {
                 pendingMeasured = measured;
                 pendingBearingOk = bearingOk;
             }
-            if (post) bgH.post(snapJob);
+            // fil de la carte arrêté (erreur) : on continue sans collage sur la route plutôt que de figer la voiture
+            if (post && !bgH.post(snapJob)) {
+                bgH = null;
+                synchronized (pendingLock) { pending = null; }
+                glide.onFix(monoMs, lat, lon, mps, measured, bearing, bearingOk, null, null);
+                startAnimation();
+            }
         }
     };
 
@@ -282,27 +299,37 @@ final class MiniMap {
             App.I.main.post(new Runnable() {
                 @Override public void run() {
                     if (mv == null || destroyed) return;
-                    // navigation en cours : la voiture suit l'itinéraire prévu (elle tourne là où il tourne)
-                    // (d'après la position GPS elle-même : une autre route toute proche ne « vole » pas la voiture)
-                    double[][] np = f[3] >= Glide.STOP_MPS ? App.I.nav.pathAhead(f[1], f[2], 250, bOk ? f[4] : Double.NaN) : null;
-                    // nettement plus près d'une autre route que de l'itinéraire : la voiture a pris un autre
-                    // chemin, on la montre tout de suite sur la route où elle est vraiment
-                    if (np != null && res != null && res.dist + 10 < App.I.nav.aheadD) np = null;
-                    if (np != null) {
-                        snapped++;
-                        glide.onFix(f[0], np[0][0], np[1][0], f[3], measured, f[4], bOk, np[0], np[1]);
-                    } else if (res != null) {
-                        snapped++;
-                        glide.onFix(f[0], res.lat, res.lon, f[3], measured, f[4], bOk,
-                                f[3] >= Glide.STOP_MPS ? res.pathLat : null, f[3] >= Glide.STOP_MPS ? res.pathLon : null);
-                    } else {
-                        glide.onFix(f[0], f[1], f[2], f[3], measured, f[4], bOk, null, null);
+                    try {
+                        place(f, res, measured, bOk);
+                    } catch (Throwable t) {
+                        // itinéraire ou route en erreur : la voiture continue sur la position GPS brute
+                        CrashLog.soft("carte (collage sur la route)", t);
+                        try { glide.onFix(f[0], f[1], f[2], f[3], measured, f[4], bOk, null, null); } catch (Throwable ignored) { }
                     }
                     startAnimation();
                 }
             });
         }
     };
+
+    private void place(double[] f, RoadSnap.Result res, boolean measured, boolean bOk) {
+        // navigation en cours : la voiture suit l'itinéraire prévu (elle tourne là où il tourne)
+        // (d'après la position GPS elle-même : une autre route toute proche ne « vole » pas la voiture)
+        double[][] np = f[3] >= Glide.STOP_MPS ? App.I.nav.pathAhead(f[1], f[2], aheadM(f[3]), bOk ? f[4] : Double.NaN) : null;
+        // nettement plus près d'une autre route que de l'itinéraire : la voiture a pris un autre
+        // chemin, on la montre tout de suite sur la route où elle est vraiment
+        if (np != null && res != null && res.dist + 10 < App.I.nav.aheadD) np = null;
+        if (np != null) {
+            snapped++;
+            glide.onFix(f[0], np[0][0], np[1][0], f[3], measured, f[4], bOk, np[0], np[1]);
+        } else if (res != null) {
+            snapped++;
+            glide.onFix(f[0], res.lat, res.lon, f[3], measured, f[4], bOk,
+                    f[3] >= Glide.STOP_MPS ? res.pathLat : null, f[3] >= Glide.STOP_MPS ? res.pathLon : null);
+        } else {
+            glide.onFix(f[0], f[1], f[2], f[3], measured, f[4], bOk, null, null);
+        }
+    }
 
     private void startThread() {
         thread = new HandlerThread("carte", Process.THREAD_PRIORITY_BACKGROUND);
@@ -401,22 +428,33 @@ final class MiniMap {
 
     private final Choreographer.FrameCallback frame = new Choreographer.FrameCallback() {
         @Override public void doFrame(long frameTimeNanos) {
-            if (mv == null || destroyed) { animating = false; return; }
-            if (lastFrameNs != 0) {
-                frames++;
-                if (frameTimeNanos - lastFrameNs > 25_000_000L) slowFrames++;
-            }
-            lastFrameNs = frameTimeNanos;
-            boolean busy = glide.step(frameTimeNanos / 1e6);
-            boolean placed = render();
-            if (busy || !placed || mv.getModel().mapViewPosition.animationInProgress()) {
-                Choreographer.getInstance().postFrameCallback(this);
-            } else {
-                animating = false; // voiture arrêtée et carte immobile : plus rien ne tourne
+            try {
+                frameBody(this, frameTimeNanos);
+            } catch (Throwable t) {
+                // une image ratée ne doit pas arrêter l'appli : l'animation reprendra à la position suivante
+                CrashLog.soft("carte (image)", t);
+                animating = false;
                 lastFrameNs = 0;
             }
         }
     };
+
+    private void frameBody(Choreographer.FrameCallback self, long frameTimeNanos) {
+        if (mv == null || destroyed) { animating = false; return; }
+        if (lastFrameNs != 0) {
+            frames++;
+            if (frameTimeNanos - lastFrameNs > 25_000_000L) slowFrames++;
+        }
+        lastFrameNs = frameTimeNanos;
+        boolean busy = glide.step(frameTimeNanos / 1e6);
+        boolean placed = render();
+        if (busy || !placed || mv.getModel().mapViewPosition.animationInProgress()) {
+            Choreographer.getInstance().postFrameCallback(self);
+        } else {
+            animating = false; // voiture arrêtée et carte immobile : plus rien ne tourne
+            lastFrameNs = 0;
+        }
+    }
 
     /** Place la carte : la voiture au centre de la vue, la route devant elle en haut. Faux si pas encore possible. */
     private boolean render() {

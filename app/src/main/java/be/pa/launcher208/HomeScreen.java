@@ -148,7 +148,10 @@ final class HomeScreen extends Screen {
         pc.addView(permText, U.lpm(U.WR, U.WR, 10, 0, 0, 0));
         U.click(pc, 24, new Runnable() {
             @Override public void run() {
-                if (btPermMissing()) a.requestPerm(android.Manifest.permission.BLUETOOTH_CONNECT, HomeActivity.REQ_BT);
+                if (CrashLog.safeMode()) {
+                    // « Réactiver » : la carte et la navigation remarchent
+                    a.resumeSafeMode();
+                } else if (btPermMissing()) a.requestPerm(android.Manifest.permission.BLUETOOTH_CONNECT, HomeActivity.REQ_BT);
                 else a.showScreen(HomeActivity.S_TEST);
             }
         });
@@ -481,6 +484,12 @@ final class HomeScreen extends Screen {
     /** Bandeau « autorisations à donner » : bulle activée mais pas encore autorisée (et aucune porte ouverte). */
     private void updatePermChip() {
         if (permChip == null) return;
+        if (CrashLog.safeMode()) {
+            // après des plantages, une partie est en pause pour que l'accueil reste utilisable
+            permText.setText("Mode sans échec : " + CrashLog.pausedText() + " en pause · touche ici pour réactiver");
+            permChip.setVisibility(App.I.doors.mask() == 0 ? View.VISIBLE : View.GONE);
+            return;
+        }
         boolean bt = btPermMissing();
         boolean bubble = P.bubble() && (!LauncherService.canOverlay(a) || !LauncherService.usageAccess(a));
         permText.setText(bt ? "Bluetooth : autorisation à donner pour l'allumer · touche ici"
@@ -505,7 +514,8 @@ final class HomeScreen extends Screen {
             return;
         }
         if (!MiniMap.available(a)) {
-            Toast.makeText(a, "Télécharge d'abord la carte : Réglages → Carte de Belgique", Toast.LENGTH_LONG).show();
+            Toast.makeText(a, CrashLog.mapPaused() ? "Carte en pause (mode sans échec) : touche le bandeau orange pour la réactiver"
+                    : "Télécharge d'abord la carte : Réglages → Carte de Belgique", Toast.LENGTH_LONG).show();
             return;
         }
         final MiniMap mm = new MiniMap();

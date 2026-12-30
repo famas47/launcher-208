@@ -119,6 +119,32 @@ final class TestScreen extends Screen {
         }));
         s.addView(U.line(a));
 
+        // ----- Solidité : plantages et erreurs rattrapées -----
+        s = section(c1, "Solidité");
+        check(s, "Plantages", new Status() {
+            @Override public String get() {
+                int n = CrashLog.count();
+                return n == 0 ? "OK, aucun" : n + " · dernier : " + CrashLog.lastShort();
+            }
+        }, "Effacer", new Runnable() {
+            @Override public void run() { CrashLog.clear(); }
+        }, 4);
+        check(s, "Erreurs évitées (l'appli a continué)", new Status() {
+            @Override public String get() {
+                int n = CrashLog.softCount();
+                if (n == 0) return "OK, aucune";
+                String[] l = CrashLog.lastSoft().split("\n");
+                return n + " · dernière : " + l[0] + (l.length > 1 ? " · " + l[1].trim() : "");
+            }
+        }, null, null, 4);
+        check(s, "Mode sans échec", new Status() {
+            @Override public String get() {
+                return CrashLog.safeMode() ? CrashLog.pausedText() + " en pause après des plantages" : "OK, tout fonctionne";
+            }
+        }, "Réactiver", new Runnable() {
+            @Override public void run() { a.resumeSafeMode(); }
+        });
+
         // ----- CarPlay et volume -----
         s = section(c1, "CarPlay et volume");
         check(s, "Appli CarPlay reconnue", new Status() {
@@ -222,9 +248,12 @@ final class TestScreen extends Screen {
                         + Math.round(l.speedKmh) + " km/h GPS (écran " + Math.max(0, App.I.speedShown()) + ")"
                         + String.format(java.util.Locale.ROOT, " · précision ±%.1f km/h", App.I.speedo.noise() * 3.6)
                         + (hz > 0 ? " · " + (hz >= 1.5 ? String.format(java.util.Locale.ROOT, "%.0f", hz) : "1") + " position(s)/s" : "")
-                        + " · " + l.nmeaText();
+                        + " · " + l.nmeaText()
+                        + (l.gpsOff ? " · GPS COUPÉ dans Android" : "")
+                        + (l.jumps + l.badFixes > 0 ? " · positions écartées : " + l.jumps + " sauts, " + l.badFixes + " impossibles" : "")
+                        + (l.restarts > 0 ? " · GPS relancé " + l.restarts + " fois" : "");
             }
-        }, null, null);
+        }, null, null, 4);
         check(s, "Heure", new Status() {
             @Override public String get() {
                 long s = System.currentTimeMillis(), real = Clock.realOrUnknown(), gps = Clock.gpsNow();
@@ -248,7 +277,8 @@ final class TestScreen extends Screen {
 
         check(s, "Carte de Belgique (minimap)", new Status() {
             @Override public String get() {
-                if (!MiniMap.available(a)) return "Non téléchargée (Réglages → Carte de Belgique)";
+                if (!MiniMap.downloaded(a)) return "Non téléchargée (Réglages → Carte de Belgique)";
+                if (CrashLog.mapPaused()) return "En pause (mode sans échec)";
                 String e = MiniMap.lastError;
                 return "OK, " + (MiniMap.file(a).length() >> 20) + " Mo" + (e.isEmpty() ? "" : " · dernière erreur : " + e);
             }

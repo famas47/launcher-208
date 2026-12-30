@@ -236,7 +236,19 @@ public class HomeActivity extends Activity {
 
     // ---------- Navigation ----------
     /** Écran « Aller à » (recherche d'une destination), par-dessus tout le reste. */
+    /** Bouton « Réactiver » du mode sans échec : la carte et la navigation remarchent tout de suite. */
+    void resumeSafeMode() {
+        CrashLog.resume();
+        App.I.nav.init();
+        rebuildForSettings();
+    }
+
     void openNav() {
+        if (CrashLog.navPaused()) {
+            Toast.makeText(this, "Navigation en pause (mode sans échec) : touche le bandeau orange de l'accueil pour la réactiver",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         if (navSearch == null) navSearch = new NavSearch(this);
         View v = navSearch.view();
         if (v.getParent() == null) root.addView(v, new FrameLayout.LayoutParams(U.M, U.M));
@@ -402,18 +414,24 @@ public class HomeActivity extends Activity {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!resumed) return;
-            driveLogic();
-            int m = (int) (Clock.now() / 60000L);
-            if (m != lastMinute) {
-                lastMinute = m;
-                checkNight();
-                App.I.weather.maybeRefresh(HomeActivity.this);
-                refreshAll();
-            }
-            if (driving && drive != null) drive.tick();
-            else {
-                Screen s = screens[screen];
-                if (s != null) s.tick();
+            // une erreur dans une seconde ne doit pas arrêter l'horloge, la vitesse et le mode conduite
+            try {
+                driveLogic();
+                int m = (int) (Clock.now() / 60000L);
+                if (m != lastMinute) {
+                    lastMinute = m;
+                    checkNight();
+                    App.I.weather.maybeRefresh(HomeActivity.this);
+                    refreshAll();
+                }
+                if (driving && drive != null) drive.tick();
+                else {
+                    Screen s = screens[screen];
+                    if (s != null) s.tick();
+                }
+            } catch (Throwable t) {
+                if (t instanceof OutOfMemoryError) throw (OutOfMemoryError) t;
+                CrashLog.soft("tic de l'accueil", t);
             }
             h.postDelayed(this, 1000);
         }
@@ -520,12 +538,27 @@ public class HomeActivity extends Activity {
             App.I.contactAt -= i.getIntExtra("test_contact", 0) * 1000L;
         }
         if (i.hasExtra("test_quitter")) leaveDriveByHand();
-        if (i.hasExtra("test_nav_chercher")) { openNav(); navSearch.testType(i.getStringExtra("test_nav_chercher")); }
+        if (i.hasExtra("test_nav_chercher")) { openNav(); if (navSearch != null) navSearch.testType(i.getStringExtra("test_nav_chercher")); }
         if (i.hasExtra("test_nav_choisir") && navSearch != null) navSearch.testPick(i.getIntExtra("test_nav_choisir", 0));
         if (i.hasExtra("test_nav_demarrer") && navSearch != null) navSearch.testStart();
         if (i.hasExtra("test_nav_ouvrir")) openNav();
         if (i.hasExtra("test_nav_arreter")) App.I.nav.stop();
         if (i.hasExtra("test_nav_telecharger")) App.I.navData.download(this);
+        if (i.hasExtra("test_plantage")) {
+            int k = i.getIntExtra("test_plantage", 1);
+            if (k == 1) root.post(new Runnable() {
+                @Override public void run() { throw new RuntimeException("Plantage volontaire (test)"); }
+            });
+            else if (k == 2) new Thread(new Runnable() {
+                @Override public void run() { throw new IllegalStateException("Erreur volontaire en arrière-plan (test)"); }
+            }, "test-erreur").start();
+            else if (k == 3) root.post(new Runnable() {
+                @Override public void run() { MiniMap.testCrash(); }
+            });
+        }
+        if (i.hasExtra("test_sans_echec") && i.getIntExtra("test_sans_echec", 0) == 0) resumeSafeMode();
+        if (i.hasExtra("test_plantages_effacer")) CrashLog.clear();
+        if (i.hasExtra("test_gps_chaos")) android.util.Log.i("Test208", "chaos GPS : " + DriveSim.chaos());
         if (i.hasExtra("test_son")) {
             int v = i.getIntExtra("test_son", 1);
             if (v == 1) { openSoundWizard(); soundWizard.begin(); }
@@ -535,7 +568,7 @@ public class HomeActivity extends Activity {
         if (i.hasExtra("test_son_reponse") && soundWizard != null) soundWizard.answer(i.getIntExtra("test_son_reponse", 0) == 1);
         if (i.hasExtra("test_reactivite")) P.put(P.SPEED_REACT, i.getIntExtra("test_reactivite", 1));
         if (i.hasExtra("test_simu")) DriveSim.start(i.getIntExtra("test_simu", 1), i.getIntExtra("test_simu_ecart", 0) == 1,
-                i.getIntExtra("test_simu_retard", 0), i.getIntExtra("test_simu_nmea", 0) == 1);
+                i.getIntExtra("test_simu_retard", 0), i.getIntExtra("test_simu_nmea", 0) == 1, i.getIntExtra("test_simu_panne", 0));
         if (i.hasExtra("test_simu_stop")) DriveSim.stopNow();
         if (i.hasExtra("test_coller")) P.put(P.MAP_SNAP, i.getIntExtra("test_coller", 1) == 1);
         if (i.hasExtra("test_maj")) App.I.upd.check(this);
@@ -549,7 +582,10 @@ public class HomeActivity extends Activity {
                     + " Ko | meteo=" + (App.I.weather.fresh() ? App.I.weather.temp() + "°" : "aucune") + " | heure_suspecte=" + Clock.suspicious()
                     + " | ecart_internet_s=" + (Net.offset() / 1000) + " | tls=" + Net.lastTlsFix + " | conduite=" + driving + " | contact_s=" + (App.I.sinceContact() / 1000)
                     + " | apres_min=" + P.driveAfter() + " | attente_arret=" + rule.waitingAfterHand()
-                    + " | kmh=" + P.driveKmh() + " | vitesse_affichee=" + App.I.speedShown() + " ecart_compteur=" + P.speedOffset() + " | vol=" + App.I.vol.get() + "/" + App.I.vol.max() + " methode=" + P.volMethod() + " canal=" + P.volStream()
+                    + " | kmh=" + P.driveKmh() + " | vitesse_affichee=" + App.I.speedShown() + " ecart_compteur=" + P.speedOffset() + " | plantages=" + CrashLog.count() + " evitees=" + CrashLog.softCount()
+                    + " pause=" + (CrashLog.safeMode() ? CrashLog.pausedText().replace(' ', '_') : "non")
+                    + " gps_coupe=" + (App.I.loc.gpsOff ? "oui" : "non") + " gps_sauts=" + App.I.loc.jumps + " gps_impossibles=" + App.I.loc.badFixes + " gps_relances=" + App.I.loc.restarts
+                    + " | vol=" + App.I.vol.get() + "/" + App.I.vol.max() + " methode=" + P.volMethod() + " canal=" + P.volStream()
                     + " trouve=" + P.volFound() + " assistant=" + (soundWizardOpen() ? soundWizard.state() : -1)
                     + " fixe=" + App.I.vol.fixed() + " err=" + App.I.vol.lastError + " | carplay_auto=" + P.carplayAuto()
                     + " | bt=" + (BtPower.present(this) ? (BtPower.isOn(this) ? "on" : "off") : "absent") + " btlast=" + BtPower.last

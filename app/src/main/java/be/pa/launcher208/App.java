@@ -45,6 +45,8 @@ public class App extends Application {
     @Override public void onCreate() {
         super.onCreate();
         I = this;
+        // en tout premier : le filet de sécurité contre les plantages (et le mode sans échec)
+        CrashLog.install(this);
         processStart = Build.VERSION.SDK_INT >= 24 ? Process.getStartUptimeMillis() : SystemClock.uptimeMillis();
         // Lancé dans les 10 minutes après l'allumage : on compte depuis l'allumage. Sinon (appli relancée
         // pendant que l'autoradio tournait déjà, ou au réveil), on compte depuis maintenant.
@@ -64,7 +66,8 @@ public class App extends Application {
         night = new Night(getContentResolver());
         mapdl = new MapDl();
         upd = new Updater();
-        nav.init(); // limitations de vitesse et navigation suivent le GPS
+        // limitations de vitesse et navigation suivent le GPS (sauf si elles sont en pause après des plantages)
+        if (!CrashLog.navPaused()) nav.init();
         appReady = SystemClock.uptimeMillis();
         mark("application prête");
     }

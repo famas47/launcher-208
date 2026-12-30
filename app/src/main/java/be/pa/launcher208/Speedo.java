@@ -46,6 +46,8 @@ final class Speedo {
      * @param mps vitesse (m/s), 0 à l'arrêt
      */
     synchronized void onFix(double ms, double mps) {
+        // valeur impossible (puce qui envoie n'importe quoi) : ignorée, elle fausserait tout le calcul
+        if (Double.isNaN(ms) || Double.isInfinite(ms) || Double.isNaN(mps) || Double.isInfinite(mps) || mps < 0 || mps > 120) return;
         if (count > 0) {
             double last = t[(start + count - 1) % CAP];
             if (ms <= last) {
@@ -78,7 +80,7 @@ final class Speedo {
 
     /** La dernière mesure a été faite plus tôt qu'annoncé (même mesure reçue par deux chemins). */
     synchronized void retime(double was, double ms) {
-        if (count == 0) return;
+        if (count == 0 || Double.isNaN(ms) || Double.isInfinite(ms)) return;
         int li = (start + count - 1) % CAP;
         if (Math.abs(t[li] - was) > 0.5 || ms >= t[li]) return;
         int pi = (start + count - 2 + CAP) % CAP;
@@ -99,7 +101,7 @@ final class Speedo {
 
     /** Vraie vitesse estimée (m/s) au moment now (ms, même horloge), ou -1 si inconnue. */
     synchronized double mps(double now) {
-        if (count == 0) return -1;
+        if (count == 0 || Double.isNaN(now) || Double.isInfinite(now)) return -1;
         int li = (start + count - 1) % CAP;
         double lt = t[li], lv = v[li];
         if (now - lt > staleMs) return -1;

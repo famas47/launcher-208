@@ -50,16 +50,25 @@ final class DriveSim {
     private final int lagMs;
     private final boolean nmea;
 
-    private DriveSim(double hz, boolean ecart, int lagMs, boolean nmea) {
-        this.hz = hz; this.ecart = ecart; this.lagMs = lagMs; this.nmea = nmea;
+    // pannes du GPS : 1 = de temps en temps une position folle (saut de plusieurs centaines de mètres, valeurs
+    // impossibles), 2 = tunnel (15 s sans aucune position au milieu du trajet)
+    static final int PANNE_SAUTS = 1, PANNE_TUNNEL = 2;
+    private final int panne;
+    private double gapFrom = -1, gapTo = -1;
+    private int injected, jumps0, bad0;
+    private boolean inTunnel;
+    private final ArrayList<Double> errGap = new ArrayList<>(), errAfter = new ArrayList<>();
+
+    private DriveSim(double hz, boolean ecart, int lagMs, boolean nmea, int panne) {
+        this.hz = hz; this.ecart = ecart; this.lagMs = lagMs; this.nmea = nmea; this.panne = panne;
     }
 
-    static void start(double hz) { start(hz, false, 0, false); }
+    static void start(double hz) { start(hz, false, 0, false, 0); }
 
     /** ecart : en navigation, la voiture quitte l'itinéraire au premier virage (elle continue tout droit). */
-    static void start(final double hz, boolean ecart, int lagMs, boolean nmea) {
+    static void start(final double hz, boolean ecart, int lagMs, boolean nmea, int panne) {
         if (cur != null) cur.stop("remplacé");
-        final DriveSim s = new DriveSim(hz, ecart, lagMs, nmea);
+        final DriveSim s = new DriveSim(hz, ecart, lagMs, nmea, panne);
         cur = s;
         final double lat = App.I.loc.lat != 0 ? App.I.loc.lat : P.lat(), lon = App.I.loc.lon != 0 ? App.I.loc.lon : P.lon();
         new Thread(new Runnable() {
@@ -230,10 +239,18 @@ final class DriveSim {
         running = true;
         App.I.simSpeed = -1;
         App.I.loc.simulating = true;
+        App.I.loc.resetJumps();
         App.I.speedo.react(P.speedReact());
         App.I.speedo.reset();
         t0Ns = System.nanoTime();
         fixN = 0;
+        jumps0 = App.I.loc.jumps;
+        bad0 = App.I.loc.badFixes;
+        if (panne == PANNE_TUNNEL) {
+            // le tunnel commence quand la voiture roule bien (au moins 8 s après le départ)
+            gapFrom = Math.max(8, Math.min(tEnd * 0.35, tEnd - 25));
+            gapTo = gapFrom + 15;
+        }
         App.I.main.post(fixTask);
         Choreographer.getInstance().postFrameCallback(frame);
     }
@@ -258,6 +275,23 @@ final class DriveSim {
             l.setSpeed((float) v);
             if (tr[4] > 1.5) l.setBearing((float) Glide.norm(Math.toDegrees(Math.atan2(tr[2], tr[3])) + rnd.nextGaussian() * 3));
             l.setAccuracy(5f);
+            if (panne == PANNE_TUNNEL && t >= gapFrom && t < gapTo) {
+                // dans le tunnel : aucune position
+                if (!inTunnel) { inTunnel = true; Log.i("Test208", "simu tunnel : début"); }
+                fixN++;
+                long next = t0Ns + (long) (fixN * 1e9 / hz);
+                App.I.main.postDelayed(this, Math.max(1, (next - System.nanoTime()) / 1_000_000L));
+                return;
+            }
+            if (panne == PANNE_SAUTS && fixN > 4 && fixN % 6 == 3) {
+                // position folle à la place de la bonne
+                spoil(l, injected++);
+                App.I.loc.simFix(l);
+                fixN++;
+                long next = t0Ns + (long) (fixN * 1e9 / hz);
+                App.I.main.postDelayed(this, Math.max(1, (next - System.nanoTime()) / 1_000_000L));
+                return;
+            }
             if (lagMs > 0) {
                 // heure GPS de la mesure (exacte), position datée de son arrivée
                 long epoch = System.currentTimeMillis() - Math.round(recv * 1000);
@@ -334,6 +368,11 @@ final class DriveSim {
                     }
                 }
                 if (tr[4] > 3) head.add(Math.abs(Glide.wrap(d[2] - Math.toDegrees(Math.atan2(tr[2], tr[3])))));
+                if (gapFrom >= 0) {
+                    double e = Math.hypot(x - tr[0], y - tr[1]);
+                    if (t >= gapFrom && t < gapTo) errGap.add(e);
+                    else if (t >= gapTo && t < gapTo + 6) errAfter.add(e);
+                }
                 pX = x;
                 pY = y;
                 pT = t;
@@ -361,6 +400,92 @@ final class DriveSim {
             if (d < best) { best = d; along = r.cum[i] + tt * (r.cum[i + 1] - r.cum[i]); }
         }
         return along;
+    }
+
+    /** Abîme une position comme le font parfois les puces GPS (reflets, puce qui se trompe, valeurs impossibles). */
+    private void spoil(Location l, int k) {
+        double ang = rnd.nextDouble() * 2 * Math.PI, far = 300 + rnd.nextDouble() * 1500;
+        switch (k % 7) {
+            case 0: case 3: // saut de 300 m à 1,8 km, avec une précision annoncée excellente (le pire cas)
+                l.setLatitude(l.getLatitude() + far * Math.cos(ang) / ky);
+                l.setLongitude(l.getLongitude() + far * Math.sin(ang) / kx);
+                break;
+            case 1: // position très imprécise, 200 m à côté
+                l.setLatitude(l.getLatitude() + 200 / ky);
+                l.setAccuracy(900f);
+                break;
+            case 2: // coordonnées impossibles
+                l.setLatitude(Double.NaN);
+                break;
+            case 4: // « 0, 0 » : puce qui n'a rien trouvé
+                l.setLatitude(0);
+                l.setLongitude(0);
+                break;
+            case 5: // bonne position, mais vitesse et cap absurdes
+                l.setSpeed(-3f);
+                l.setBearing(725f);
+                break;
+            default: // bonne position, vitesse énorme
+                l.setSpeed(500f);
+                break;
+        }
+    }
+
+    /**
+     * Envoie d'un coup au GPS de l'appli des trames et des positions abîmées de toutes les façons possibles
+     * (tests) : rien ne doit planter, et la position affichée doit rester la bonne.
+     */
+    static String chaos() {
+        LocationTracker lt = App.I.loc;
+        int j0 = lt.jumps, b0 = lt.badFixes, s0 = CrashLog.softCount();
+        double la = lt.lat != 0 ? lt.lat : P.lat(), lo = lt.lon != 0 ? lt.lon : P.lon();
+        StringBuilder big = new StringBuilder("$GPRMC");
+        for (int i = 0; i < 4000; i++) big.append(",9");
+        long now = System.currentTimeMillis();
+        String[] trames = {null, "", "$", "$GPRMC", "$GPRMC,,,,,,,,,,,,*00", "$GPRMC,,V,,,,,,,,,,N*53",
+                "$GPRMC,999999.99,A,9999.9999,N,99999.9999,E,abc,def,999999,,,A", "$GPRMC,1200,A,5027.0000,N,00357.0000,E,12.0,90.0,3012,,,A",
+                "$GPRMC,120000.00,A,5027.0000,N,00357.0000,E,NaN,90.0,301226,,,A", "$GPRMC,120000.00,A,5027.0000,N,00357.0000,E,-5,90,301226,,,A",
+                "$GPRMC,120000.00,A,5027.0000,N,00357.0000,E,Infinity,90,301226,,,A", "$GNRMC,120000.00,A,5027,N,00357,E,10,,301226,,,A*ZZ",
+                "$GPGSA,A,3,,,,,,,,,,,,,,,*1E", "$GPGGA,,,,,,0,00,99.99,,,,,,*48", " ÿ$GPRMC
+
+,,,", big.toString(),
+                rmc(now, la, lo, 0, 90), rmc(now, la, lo, 0, 90)}; // (vitesse 0 : ne pas lancer le mode conduite)
+        for (String t : trames) lt.simNmea(t);
+        double[][] pos = {{la, lo}, {Double.NaN, lo}, {la, Double.POSITIVE_INFINITY}, {0, 0}, {95, lo}, {la, -200},
+                {la + 0.02, lo + 0.03}, {la - 0.05, lo}, {la, lo}};
+        float[][] ext = {{5, 0, 0}, {5, 3, 10}, {5, 3, 10}, {5, 3, 10}, {5, 3, 10}, {5, 3, 10},
+                {3, 14, 90}, {Float.NaN, Float.NaN, Float.NaN}, {5, 0, 0}};
+        int n = 0;
+        for (int i = 0; i < pos.length; i++) {
+            Location l = new Location("gps");
+            l.setLatitude(pos[i][0]);
+            l.setLongitude(pos[i][1]);
+            l.setAccuracy(ext[i][0]);
+            l.setSpeed(ext[i][1]);
+            l.setBearing(ext[i][2]);
+            l.setTime(i == 5 ? 0 : now);
+            if (Build.VERSION.SDK_INT >= 17) l.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+            lt.simFix(l);
+            n++;
+        }
+        lt.simFix(null);
+        // position très imprécise juste après la bonne, vitesse négative, cap hors limites
+        Location w = new Location("gps");
+        w.setLatitude(la + 0.004);
+        w.setLongitude(lo);
+        w.setAccuracy(2000f);
+        w.setSpeed(-1f);
+        w.setBearing(-30f);
+        w.setTime(now);
+        lt.simFix(w);
+        Location ok = new Location("gps");
+        ok.setLatitude(la);
+        ok.setLongitude(lo);
+        ok.setAccuracy(5f);
+        ok.setTime(now);
+        lt.simFix(ok);
+        return String.format(Locale.ROOT, "%d trames, %d positions → écartées : %d sauts, %d impossibles · erreurs rattrapées %d · position %.5f,%.5f (départ %.5f,%.5f)",
+                trames.length, n + 3, lt.jumps - j0, lt.badFixes - b0, CrashLog.softCount() - s0, lt.lat, lt.lon, la, lo);
     }
 
     /** Trame NMEA RMC (comme une puce GPS) : heure, position, vitesse en nœuds, cap, date, somme de contrôle. */
@@ -408,6 +533,16 @@ final class DriveSim {
         Log.i("Test208", String.format(Locale.ROOT,
                 "vitesse affichée : écart %.2f km/h (95%% sous %.1f) | ancienne façon : écart %.2f km/h (95%% sous %.1f) | bruit appris %.2f m/s",
                 mean(vErr), pct(vErr, .95), mean(vOld), pct(vOld, .95), App.I.speedo.noise()));
+        if (panne == PANNE_SAUTS) {
+            Log.i("Test208", String.format(Locale.ROOT,
+                    "pannes GPS : %d positions folles envoyées, écartées %d (sauts) + %d (impossibles) | écart max de la voiture %.1f m (95%% sous %.1f)",
+                    injected, App.I.loc.jumps - jumps0, App.I.loc.badFixes - bad0, pct(err, 1), pct(err, .95)));
+        }
+        if (panne == PANNE_TUNNEL) {
+            Log.i("Test208", String.format(Locale.ROOT,
+                    "tunnel de 15 s (à %.0f s) : écart pendant %.1f m en moyenne (95%% sous %.1f, max %.1f) | juste après %.1f m (max %.1f) | %d images",
+                    gapFrom, mean(errGap), pct(errGap, .95), pct(errGap, 1), mean(errAfter), pct(errAfter, 1), errGap.size()));
+        }
         if (!cutGap.isEmpty()) {
             ArrayList<Double> ab = new ArrayList<>();
             for (double g : cutGap) ab.add(Math.abs(g));

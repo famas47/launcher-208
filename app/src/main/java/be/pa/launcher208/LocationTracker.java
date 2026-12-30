@@ -17,8 +17,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 
 import java.util.ArrayList;
-import java.util.Calendar;
-import java.util.TimeZone;
 
 /**
  * GPS : vitesse, position, heure, trajets.
@@ -114,6 +112,9 @@ final class LocationTracker implements LocationListener {
             }
         } catch (Exception ignored) { }
         startNmea();
+        startedAt = SystemClock.uptimeMillis();
+        lastRestart = startedAt;
+        try { gpsOff = !lm.isProviderEnabled(LocationManager.GPS_PROVIDER); } catch (Exception ignored) { }
         h.removeCallbacks(watchdog);
         h.postDelayed(watchdog, 5000);
     }
@@ -138,7 +139,23 @@ final class LocationTracker implements LocationListener {
     /** Vérifie chaque 5 s : vitesse à 0 si plus de GPS, fin de trajet si arrêt prolongé. */
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
+            try {
+                check();
+            } catch (Throwable t) {
+                CrashLog.soft("surveillance du GPS", t);
+            }
+            h.postDelayed(this, 5000);
+        }
+
+        private void check() {
             long now = SystemClock.uptimeMillis();
+            // La puce voit assez de satellites pour se situer, mais Android ne donne plus de position depuis
+            // 20 s (certaines puces se bloquent après une erreur) : on relance la demande, au plus chaque minute.
+            // Sans satellites (tunnel, parking), on ne relance pas : ça ferait repartir la recherche de zéro.
+            long silence = lastFixUptime > 0 ? now - lastFixUptime : now - startedAt;
+            if (running && !simulating && !gpsOff && satsUsed >= 4 && silence > 20000 && now - lastRestart > 60000) {
+                restartUpdates();
+            }
             if (lastFixUptime > 0 && now - lastFixUptime > 4000 && speedKmh != 0) {
                 speedKmh = 0;
                 fire();
@@ -149,17 +166,74 @@ final class LocationTracker implements LocationListener {
                 if (stoppedLong) endTrip(stopSinceWall);
                 else if (stale) endTrip(lastFixWall > 0 ? lastFixWall : Clock.now());
             }
-            h.postDelayed(this, 5000);
         }
     };
 
     @Override public void onLocationChanged(Location l) {
         if (simulating) return; // trajet simulé (tests) : on ignore le vrai GPS
-        handle(l);
+        safeHandle(l);
     }
 
     /** Position d'un trajet simulé (tests seulement). */
-    void simFix(Location l) { handle(l); }
+    void simFix(Location l) { safeHandle(l); }
+
+    /** Une position bizarre ne doit jamais arrêter l'appli. */
+    private void safeHandle(Location l) {
+        try {
+            Location c = clean(l);
+            if (c == null) { badFixes++; return; }
+            if (isJump(c)) return;
+            handle(c);
+        } catch (Throwable t) {
+            CrashLog.soft("position GPS", t);
+        }
+    }
+
+    // ---------- Positions impossibles ou aberrantes ----------
+    volatile int badFixes;   // positions impossibles ignorées (mode test)
+    volatile int jumps;      // sauts du GPS écartés (mode test)
+    private final JumpFilter jumpFilter = new JumpFilter();
+
+    /**
+     * Copie nettoyée de la position, ou null si elle est impossible : coordonnées absentes, hors du globe,
+     * ou « 0, 0 » (certaines puces l'envoient avant d'avoir trouvé les satellites : la carte partirait au
+     * large de l'Afrique). Vitesse, cap ou précision impossibles sont retirés, pas la position.
+     */
+    @SuppressWarnings("deprecation")
+    static Location clean(Location l) {
+        if (l == null) return null;
+        double la = l.getLatitude(), lo = l.getLongitude();
+        if (Double.isNaN(la) || Double.isNaN(lo) || Double.isInfinite(la) || Double.isInfinite(lo)) return null;
+        if (Math.abs(la) > 90 || Math.abs(lo) > 180) return null;
+        if (Math.abs(la) < 0.001 && Math.abs(lo) < 0.001) return null;
+        Location c = new Location(l);
+        if (c.hasSpeed()) {
+            float s = c.getSpeed();
+            if (Float.isNaN(s) || Float.isInfinite(s) || s < 0 || s > 100) c.removeSpeed();
+        }
+        if (c.hasBearing()) {
+            float b = c.getBearing();
+            if (Float.isNaN(b) || Float.isInfinite(b)) c.removeBearing();
+            else if (b < 0 || b >= 360) c.setBearing(((b % 360) + 360) % 360);
+        }
+        if (c.hasAccuracy()) {
+            float a = c.getAccuracy();
+            if (Float.isNaN(a) || Float.isInfinite(a) || a < 0) c.removeAccuracy();
+        }
+        if (c.getTime() <= 0) c.setTime(System.currentTimeMillis());
+        return c;
+    }
+
+    /** Saut du GPS (reflet sur un immeuble, puce qui se trompe) : voir JumpFilter. */
+    private boolean isJump(Location l) {
+        boolean r = jumpFilter.reject(System.nanoTime() / 1e6, l.getLatitude(), l.getLongitude(),
+                l.hasAccuracy() ? l.getAccuracy() : Double.NaN, l.hasSpeed() ? l.getSpeed() : Double.NaN);
+        if (r) jumps++;
+        return r;
+    }
+
+    /** Oublie la dernière bonne position (début d'un trajet simulé : la voiture « saute » au départ du parcours). */
+    void resetJumps() { jumpFilter.reset(); }
 
     private void handle(Location l) {
         long nowUp = SystemClock.uptimeMillis();
@@ -229,7 +303,13 @@ final class LocationTracker implements LocationListener {
         if (!fixListeners.isEmpty()) {
             boolean bOk = kmh > 3 && nowUp - bearingAt < 2500;
             for (int i = 0; i < fixListeners.size(); i++) {
-                fixListeners.get(i).onFix(mono, lat, lon, kmh / 3.6f, doppler, bearing, bOk, accuracy);
+                // une partie qui se trompe (carte, navigation) n'empêche pas les autres de recevoir la position
+                FixListener f = fixListeners.get(i);
+                try {
+                    f.onFix(mono, lat, lon, kmh / 3.6f, doppler, bearing, bOk, accuracy);
+                } catch (Throwable t) {
+                    CrashLog.soft("GPS → " + f.getClass().getName(), t);
+                }
             }
         }
         if (!slow) return;
@@ -286,7 +366,8 @@ final class LocationTracker implements LocationListener {
             }
             OnNmeaMessageListener nl = new OnNmeaMessageListener() {
                 @Override public void onNmeaMessage(String message, long timestamp) {
-                    if (!simulating) onNmea(message);
+                    if (simulating) return;
+                    try { onNmea(message); } catch (Throwable t) { CrashLog.soft("trame GPS", t); }
                 }
             };
             lm.addNmeaListener(nl, new Handler(nmeaThread.getLooper()));
@@ -304,11 +385,13 @@ final class LocationTracker implements LocationListener {
     }
 
     /** Trame d'un trajet simulé (tests seulement). */
-    void simNmea(String m) { onNmea(m); }
+    void simNmea(String m) {
+        try { onNmea(m); } catch (Throwable t) { CrashLog.soft("trame GPS", t); }
+    }
 
     private void onNmea(String m) {
         double mono = System.nanoTime() / 1e6;
-        double[] r = parseRmc(m);
+        double[] r = Nmea.rmc(m);
         if (r == null) return;
         long epoch = (long) r[0];
         if (epoch == lastSpeedEpoch || epoch == nmeaEpoch) return; // déjà lue (position arrivée avant)
@@ -326,38 +409,6 @@ final class LocationTracker implements LocationListener {
         lastSpeedEpoch = epoch;
         nmeaCount++;
         App.I.speedo.onFix(when, kmh / 3.6);
-    }
-
-    /**
-     * Trame RMC valable : {heure GPS en ms UTC, vitesse en nœuds}, sinon null.
-     * $GPRMC,hhmmss.ss,A,lat,N,lon,E,nœuds,cap,jjmmaa,...*CS (GP, GN, GL, BD... selon les satellites)
-     */
-    static double[] parseRmc(String m) {
-        try {
-            if (m == null || m.length() < 20 || m.charAt(0) != '$' || !m.regionMatches(3, "RMC", 0, 3)) return null;
-            int star = m.indexOf('*');
-            if (star > 0 && star + 2 < m.length() + 1) {
-                // somme de contrôle : une trame abîmée est ignorée
-                int cs = 0;
-                for (int i = 1; i < star; i++) cs ^= m.charAt(i);
-                String hex = m.substring(star + 1, Math.min(m.length(), star + 3)).trim();
-                if (hex.length() == 2 && Integer.parseInt(hex, 16) != cs) return null;
-            }
-            String[] f = (star > 0 ? m.substring(0, star) : m.trim()).split(",", -1);
-            if (f.length < 10 || !"A".equals(f[2]) || f[7].isEmpty() || f[1].length() < 6 || f[9].length() != 6) return null;
-            double knots = Double.parseDouble(f[7]);
-            if (knots < 0 || knots > 200) return null;
-            int hh = Integer.parseInt(f[1].substring(0, 2)), mi = Integer.parseInt(f[1].substring(2, 4));
-            double ss = Double.parseDouble(f[1].substring(4));
-            int dd = Integer.parseInt(f[9].substring(0, 2)), mo = Integer.parseInt(f[9].substring(2, 4));
-            int yy = 2000 + Integer.parseInt(f[9].substring(4, 6));
-            Calendar c = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
-            c.clear();
-            c.set(yy, mo - 1, dd, hh, mi, 0);
-            return new double[]{c.getTimeInMillis() + Math.round(ss * 1000), knots};
-        } catch (Exception e) {
-            return null;
-        }
     }
 
     private void flushKm() {
@@ -429,6 +480,33 @@ final class LocationTracker implements LocationListener {
 
     // Ancienne interface LocationListener (obligatoire avant Android 10)
     @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
-    @Override public void onProviderEnabled(String provider) { }
-    @Override public void onProviderDisabled(String provider) { }
+
+    /** GPS remis dans les réglages d'Android : on redemande les positions tout de suite. */
+    @Override public void onProviderEnabled(String provider) {
+        if (!LocationManager.GPS_PROVIDER.equals(provider)) return;
+        gpsOff = false;
+        restartUpdates();
+    }
+
+    @Override public void onProviderDisabled(String provider) {
+        if (LocationManager.GPS_PROVIDER.equals(provider)) gpsOff = true;
+    }
+
+    volatile boolean gpsOff;    // GPS coupé dans les réglages d'Android
+    volatile int restarts;      // relances du GPS muet (mode test)
+    private long startedAt, lastRestart;
+
+    /** Redemande les positions (puce restée muette, ou GPS remis) et l'aide au démarrage. */
+    @SuppressLint("MissingPermission")
+    private void restartUpdates() {
+        if (lm == null || !permitted()) return;
+        try {
+            lm.removeUpdates(this);
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 100L, 0f, this, Looper.getMainLooper());
+            running = true;
+            restarts++;
+            lastRestart = SystemClock.uptimeMillis();
+        } catch (Exception ignored) { }
+        try { lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_time_injection", null); } catch (Exception ignored) { }
+    }
 }
