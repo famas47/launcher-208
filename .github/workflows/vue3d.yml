@@ -1,0 +1,43 @@
+name: Données de la vue 3D (Belgique)
+
+# Prépare le fichier de la vue 3D du mode conduite : routes, eau, verdure (OpenStreetMap) et vrais bâtiments
+# avec leur hauteur (EUBUCCO, qui réunit les données officielles de Flandre, de Wallonie et de Bruxelles).
+# Se lance à chaque changement des outils de construction (branche donnees3d), ou à la main.
+on:
+  push:
+    branches: [ donnees3d ]
+    paths: [ 'outils/vue3d/**', '.github/workflows/vue3d.yml' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vue3d
+  cancel-in-progress: true
+
+jobs:
+  batiments:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Bâtiments de Belgique (EUBUCCO v0.2)
+        run: |
+          pip install --quiet pyarrow numpy shapely pyproj
+          mkdir -p bat
+          for r in BE10 BE21 BE22 BE23 BE24 BE25 BE31 BE32 BE33 BE34 BE35; do
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "bat/$r.parquet" \
+              "https://s3.eubucco.com/eubucco/v0.2/buildings/parquet/nuts_id=$r/$r.parquet"
+          done
+          ls -l bat
+          python3 outils/vue3d/examiner.py bat | tee examen.txt
+      - name: Brouillon privé (examen et extrait de Mons)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq '.[] | select(.draft and (.tag_name | startswith("vue3d-essai-"))) | .id' |
+          while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/releases/$id"; done || true
+          gh release create "vue3d-essai-${{ github.run_number }}" --draft --target "${{ github.sha }}" \
+            --title "Vue 3D : essai ${{ github.run_number }}" --notes "Fichiers d'essai (privés)." examen.txt extrait-*.parquet
