@@ -258,11 +258,11 @@ final class Render3D {
     /** Zones 0-7, lignes 8-15, volumes (murs, toits) 16-23, puis brume, ciel, bord des routes, itinéraire. */
     private static final int[] DAY = {
             0xE9EBEE, 0xE3EADB, 0xD0E2C3, 0xB5D0A6, 0xA9CDEB, 0xEFE6CF, 0, 0,
-            0xF4F5F6, 0xC9CED6, 0xA9AEB6, 0xA9CDEB, 0xFFFFFF, 0x2F6BFF, 0xDADDE2, 0xBCC2CC,
+            0xF4F5F6, 0xC9CED6, 0x8A9099, 0xA9CDEB, 0xFFFFFF, 0x2F6BFF, 0xDADDE2, 0xBCC2CC,
             0xE9E6E1, 0xA3C596, 0x93BC84, 0x6B7077, 0xFBFAF8, 0xB9D6AC, 0xAFD19F, 0x7B8087};
     private static final int[] NIGHT = {
             0x232831, 0x232C2C, 0x24352D, 0x20342B, 0x16304A, 0x2A2A26, 0, 0,
-            0x2C313A, 0x3F4755, 0x4A4F59, 0x16304A, 0xB9C2CF, 0x3F86FF, 0x2B303A, 0x434B59,
+            0x2C313A, 0x3F4755, 0x79818E, 0x16304A, 0xB9C2CF, 0x3F86FF, 0x2B303A, 0x434B59,
             0x39404E, 0x274536, 0x2B4D3B, 0x596070, 0x4B5464, 0x31553F, 0x355F47, 0x6B7486};
     // brume (horizon), haut du ciel, bord des routes, ombre
     private static final int[] DAY2 = {0xE6EDF5, 0x8FBCE9, 0xAEB5C0, 0x3B4A63};
@@ -327,7 +327,7 @@ final class Render3D {
             + "float q=length(p-vec2(-uK.x,-uK.y)*uK.z);vW=vec4(aP.z*uO.z/3.,(1.-top)*step(aP.w,.5)*clamp(1.6-q/90.,0.,1.),d,q);gl_Position=uM*vec4(p,z,1.);}";
     private static final String VOL_F = HEAD + "varying vec3 vC;varying vec4 vW;uniform vec3 uFog;uniform float uPx;"
             + "void main(){vec3 c=vC;float e=.045+vW.w*uPx,f=fract(vW.x);"
-            + "c*=1.-.10*vW.y*(1.-smoothstep(e*.4,e*1.4,abs(f-.5)));gl_FragColor=vec4(mix(c,uFog,vW.z),1.);}";
+            + "c*=1.-.07*vW.y*(1.-smoothstep(e*.4,e*1.4,abs(f-.5)));gl_FragColor=vec4(mix(c,uFog,vW.z),1.);}";
     // Ombre : le même bâtiment, couché sur le sol dans la direction du soleil
     private static final String SHADOW_V = VOL_HEAD + "uniform vec2 uSh;varying vec2 vP;"
             + "void main(){vec2 p=aP.xy*uO.z+uO.xy;vec2 c=aC*uO.z+uO.xy;float lo=low(c);float z=aP.z*uO.z*uK.w*lo;if(aP.w>1.5)p=c+(p-c)*lo;p+=uSh*z;vP=p/uR;gl_Position=uM*vec4(p,0.,1.);}";
@@ -881,7 +881,7 @@ final class Render3D {
             if (g.dist > 330) continue;
             for (int j = 0; j < g.t.labels.size(); j++) {
                 World3D.Label l = g.t.labels.get(j);
-                if (l.name.equals(v.street)) continue;
+                if (v.street.startsWith(l.name)) continue;
                 double x = g.ox + l.x, y = g.oy + l.y;
                 double lat = x * fy - y * fx, dl = l.dx * fy - l.dy * fx; // à droite de l'axe, et variation le long de la rue
                 double half = l.len / 2 - 4, want = Math.max(-26, Math.min(26, lat)), t = Math.abs(dl) < 0.05 ? 0 : (want - lat) / dl;

@@ -355,16 +355,13 @@ final class World3D implements Closeable {
         int nb = count();
         t.buildings = nb;
         int[] xs = new int[128], ys = new int[128];
-        boolean[] hid = new boolean[128];
         boolean far = true;
         for (int i = 0; i < nb; i++) {
             int h = Math.min(20000, var() * 10), n = count();
             if (n < 3) throw new IllegalStateException("case abîmée");
-            if (n > xs.length) { xs = new int[n]; ys = new int[n]; hid = new boolean[n]; }
-            for (int q = 0; q < n; q += 7) {
-                int m = u8();
-                for (int z = q; z < Math.min(q + 7, n); z++) hid[z] = (m >> (z - q) & 1) != 0;
-            }
+            if (n > xs.length) { xs = new int[n]; ys = new int[n]; }
+            // (murs mitoyens signalés dans le fichier : dessinés quand même, car le voisin peut s'aplatir devant la caméra)
+            p += (n + 6) / 7;
             int x = 0, y = 0;
             long sx = 0, sy = 0, ar = 0;
             for (int q = 0; q < n; q++) {
@@ -382,7 +379,6 @@ final class World3D implements Closeable {
             t.maxH = Math.max(t.maxH, h * UNIT);
             boolean ccw = ar >= 0;
             for (int q = 0; q < n; q++) {
-                if (hid[q]) continue;
                 int j = q + 1 == n ? 0 : q + 1;
                 if (ccw) wall(xs[q], ys[q], xs[j], ys[j], h, cx, cy, V_BUILDING);
                 else wall(xs[j], ys[j], xs[q], ys[q], h, cx, cy, V_BUILDING);
@@ -471,13 +467,21 @@ final class World3D implements Closeable {
             r.y = new float[r.n];
             int x = 0, y = 0;
             for (int k = 0; k < r.n; k++) { x += zz(); y += zz(); r.x[k] = x / 10f; r.y[k] = y / 10f; }
-            if (r.c <= 6 && r.n > 2) { float[][] q = smooth(r.x, r.y, r.n); r.x = q[0]; r.y = q[1]; r.n = r.x.length; }
+            if (r.c != C_PATH && r.c != C_STREAM && r.n > 2) { float[][] q = smooth(r.x, r.y, r.n); r.x = q[0]; r.y = q[1]; r.n = r.x.length; }
             if (r.name > 0 && r.name <= nn && r.c <= 5) label(t, r, names[r.name]);
         }
         Mesh m = new Mesh(16), k = new Mesh(16);
         for (int pass = 0; pass < 4; pass++) {
             for (Road r : rs) if (pass(r) == pass && m.nv < 52000) {
                 boolean road = r.c <= 6;
+                if (r.c == C_RAIL || r.c == C_TRAM) { // deux rails fins (et le ballast pour le train)
+                    if (r.c == C_RAIL) ribbon(m, r.x, r.y, r.n, r.hw, L_MOTORWAY, false, false, 0);
+                    for (int k2 = -1; k2 <= 1; k2 += 2) {
+                        float[][] q = offset(r.x, r.y, r.n, 0.72f * k2);
+                        ribbon(m, q[0], q[1], r.n, 0.075f, L_RAIL, false, false, 0);
+                    }
+                    continue;
+                }
                 int col = r.c == C_STREAM ? L_WATER : r.c == C_PATH ? L_PATH : !road ? L_RAIL
                         : (r.fl & F_TUNNEL) != 0 ? L_TUNNEL : r.c == 0 ? L_MOTORWAY : L_ROAD;
                 ribbon(m, r.x, r.y, r.n, r.hw, col, road && (r.fl & F_BRIDGE) == 0 || (r.fl & F_J0) != 0,
@@ -528,6 +532,25 @@ final class World3D implements Closeable {
         return new float[][]{Arrays.copyOf(ox, m), Arrays.copyOf(oy, m)};
     }
 
+    /** Ligne parallèle, à d mètres sur le côté. */
+    private static float[][] offset(float[] x, float[] y, int n, float d) {
+        float[] ox = new float[n], oy = new float[n];
+        for (int i = 0; i < n; i++) {
+            int a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
+            double dx = x[b] - x[a], dy = y[b] - y[a], l = Math.max(0.01, Math.hypot(dx, dy));
+            ox[i] = (float) (x[i] - dy / l * d);
+            oy[i] = (float) (y[i] + dx / l * d);
+        }
+        return new float[][]{ox, oy};
+    }
+
+    /** À Bruxelles, les noms sont doubles (« Rue d'Arenberg - Arenbergstraat ») : on garde le premier. */
+    static String shortName(String name, int ix, int iy) {
+        double lat = iy * DLAT, lon = ix * DLON;
+        int k = lat > 50.76 && lat < 50.92 && lon > 4.24 && lon < 4.49 ? name.indexOf(" - ") : -1;
+        return k > 3 ? name.substring(0, k) : name;
+    }
+
     private static int pass(Road r) {
         if (r.c == C_STREAM || r.c == C_PATH || (r.fl & F_TUNNEL) != 0) return (r.fl & F_BRIDGE) != 0 && r.c == C_PATH ? 3 : 0;
         if ((r.fl & F_BRIDGE) != 0 && r.lay >= 0) return 3;
@@ -543,7 +566,7 @@ final class World3D implements Closeable {
             float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], d = (float) Math.hypot(dx, dy);
             if (s <= d && d > 0) {
                 Label b = new Label();
-                b.name = name;
+                b.name = shortName(name, t.ix, t.iy);
                 b.x = r.x[i - 1] + dx * s / d;
                 b.y = r.y[i - 1] + dy * s / d;
                 b.dx = dx / d;
