@@ -446,9 +446,7 @@ final class DriveSim {
                 "$GPRMC,999999.99,A,9999.9999,N,99999.9999,E,abc,def,999999,,,A", "$GPRMC,1200,A,5027.0000,N,00357.0000,E,12.0,90.0,3012,,,A",
                 "$GPRMC,120000.00,A,5027.0000,N,00357.0000,E,NaN,90.0,301226,,,A", "$GPRMC,120000.00,A,5027.0000,N,00357.0000,E,-5,90,301226,,,A",
                 "$GPRMC,120000.00,A,5027.0000,N,00357.0000,E,Infinity,90,301226,,,A", "$GNRMC,120000.00,A,5027,N,00357,E,10,,301226,,,A*ZZ",
-                "$GPGSA,A,3,,,,,,,,,,,,,,,*1E", "$GPGGA,,,,,,0,00,99.99,,,,,,*48", " ÿ$GPRMC
-
-,,,", big.toString(),
+                "$GPGSA,A,3,,,,,,,,,,,,,,,*1E", "$GPGGA,,,,,,0,00,99.99,,,,,,*48", "\u0000\u00ff$GPRMC\n\r,,,", big.toString(),
                 rmc(now, la, lo, 0, 90), rmc(now, la, lo, 0, 90)}; // (vitesse 0 : ne pas lancer le mode conduite)
         for (String t : trames) lt.simNmea(t);
         double[][] pos = {{la, lo}, {Double.NaN, lo}, {la, Double.POSITIVE_INFINITY}, {0, 0}, {95, lo}, {la, -200},
