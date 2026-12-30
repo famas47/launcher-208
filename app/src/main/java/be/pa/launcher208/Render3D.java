@@ -932,12 +932,13 @@ final class Render3D {
             if (!project((c.wx - v.lon) * kx, (c.wy - v.lat) * World3D.KY, c.z, prj)) continue;
             c.sx = prj[0];
             c.sy = prj[1];
-            if (Math.abs(c.sx) > 0.86 || c.sy > 0.62) continue; // sous la vitesse et l'heure
+            float half = 0.05f + Math.min(30, c.name.length()) * 0.0118f * 712 / Math.max(300, w); // demi-largeur du panneau
+            if (Math.abs(c.sx) + half > 0.98f || c.sy > 0.62) continue; // sous la vitesse et l'heure
             if (Math.abs(c.sx) < 0.24 && c.sy < -0.12) continue;  // jamais sur la voiture
             boolean free = true;
             for (int j = 0; j < i && free; j++) {
                 Sign o = cand.get(j);
-                if (o.want && Math.abs(o.sx - c.sx) < 0.50 && Math.abs(o.sy - c.sy) < 0.11) free = false;
+                if (o.want && Math.abs(o.sx - c.sx) < half + 0.05f + Math.min(30, o.name.length()) * 0.0118f * 712 / Math.max(300, w) && Math.abs(o.sy - c.sy) < 0.11) free = false;
             }
             if (!free) continue;
             c.want = true;

@@ -245,6 +245,21 @@ def tree_row(co, pts):
         left = s - L
 
 
+BAD = [0]
+
+
+def clip(g, x0, y0, x1, y1):
+    """Morceau d'une zone dans un rectangle ; une zone mal dessinée est réparée, au pire laissée de côté."""
+    try:
+        return shapely.clip_by_rect(g, x0, y0, x1, y1)
+    except Exception:
+        BAD[0] += 1
+        try:
+            return shapely.intersection(shapely.make_valid(g), shapely.box(x0, y0, x1, y1))
+        except Exception:
+            return shapely.Polygon()
+
+
 def cut_area(g, k, areas):
     """Découpe une zone dans les cases (en coupant en deux à chaque fois : rapide même pour une grande forêt)."""
     x0, y0, x1, y1 = g.bounds
@@ -260,14 +275,14 @@ def cut_area(g, k, areas):
             m = (i0 + i1) // 2
             b = g.bounds
             c = (m + 1) * DLON
-            st.append((shapely.clip_by_rect(g, b[0] - 1, b[1] - 1, c, b[3] + 1), i0, m, j0, j1))
-            st.append((shapely.clip_by_rect(g, c, b[1] - 1, b[2] + 1, b[3] + 1), m + 1, i1, j0, j1))
+            st.append((clip(g, b[0] - 1, b[1] - 1, c, b[3] + 1), i0, m, j0, j1))
+            st.append((clip(g, c, b[1] - 1, b[2] + 1, b[3] + 1), m + 1, i1, j0, j1))
         else:
             m = (j0 + j1) // 2
             b = g.bounds
             c = (m + 1) * DLAT
-            st.append((shapely.clip_by_rect(g, b[0] - 1, b[1] - 1, b[2] + 1, c), i0, i1, j0, m))
-            st.append((shapely.clip_by_rect(g, b[0] - 1, c, b[2] + 1, b[3] + 1), i0, i1, m + 1, j1))
+            st.append((clip(g, b[0] - 1, b[1] - 1, b[2] + 1, c), i0, i1, j0, m))
+            st.append((clip(g, b[0] - 1, c, b[2] + 1, b[3] + 1), i0, i1, m + 1, j1))
 
 
 def split_line(co, tiles, item):
@@ -408,6 +423,36 @@ def buildings(files, bbox=None):
 G = {}
 
 
+def triangles(kind, parts, k, ox, oy, kx):
+    """Une sorte de zone dans une case, en triangles."""
+    tris = []
+    g = shapely.union_all([x for x in parts], grid_size=1e-7) if len(parts) > 1 else parts[0]
+    g = shapely.transform(g, lambda a: np.stack([(a[:, 0] - ox) * kx, (a[:, 1] - oy) * KY], 1))
+    if kind == 3:
+        around = []
+        for dk in (-65536, 0, 65536):
+            for di in (-1, 0, 1):
+                for r in G['roads'].get(k + dk + di, ()):
+                    if r[1] <= 6 and not r[4] & F_TUNNEL:
+                        around.append(LineString([((x - ox) * kx, (y - oy) * KY) for x, y in r[0]]).buffer(r[2] / 2 + 3.5, 3))
+        if around:
+            g = shapely.difference(g, shapely.union_all(around))
+        g = shapely.simplify(g, 0.6)
+    for p in shapely.get_parts(g):
+        if p.geom_type != 'Polygon' or p.area < (4 if kind == 4 else 25):
+            continue
+        rings = [np.asarray(p.exterior.coords)[:-1]] + [np.asarray(r.coords)[:-1] for r in p.interiors
+                                                        if shapely.Polygon(r).area > 25]
+        v = np.vstack(rings)
+        if len(v) < 3 or len(v) > 60000:
+            continue
+        ends = np.cumsum([len(r) for r in rings]).astype(np.uint32)
+        t = earcut.triangulate_float64(v, ends)
+        if len(t) >= 3:
+            tris.append((kind, v, ends, t))
+    return tris
+
+
 def encode(k):
     ix, iy = k & 0xffff, k >> 16
     kx = kx_of(iy)
@@ -424,30 +469,15 @@ def encode(k):
         byk[kind].append(shapely.from_wkb(w))
     tris = []
     for kind in sorted(byk):
-        g = shapely.union_all([x for x in byk[kind]], grid_size=1e-7) if len(byk[kind]) > 1 else byk[kind][0]
-        g = shapely.transform(g, lambda a: np.stack([(a[:, 0] - ox) * kx, (a[:, 1] - oy) * KY], 1))
-        if kind == 3:
-            around = []
-            for dk in (-65536, 0, 65536):
-                for di in (-1, 0, 1):
-                    for r in G['roads'].get(k + dk + di, ()):
-                        if r[1] <= 6 and not r[4] & F_TUNNEL:
-                            around.append(LineString([((x - ox) * kx, (y - oy) * KY) for x, y in r[0]]).buffer(r[2] / 2 + 3.5, 3))
-            if around:
-                g = shapely.difference(g, shapely.union_all(around))
-            g = shapely.simplify(g, 0.6)
-        for p in shapely.get_parts(g):
-            if p.geom_type != 'Polygon' or p.area < (4 if kind == 4 else 25):
-                continue
-            rings = [np.asarray(p.exterior.coords)[:-1]] + [np.asarray(r.coords)[:-1] for r in p.interiors
-                                                            if shapely.Polygon(r).area > 25]
-            v = np.vstack(rings)
-            if len(v) < 3 or len(v) > 60000:
-                continue
-            ends = np.cumsum([len(r) for r in rings]).astype(np.uint32)
-            t = earcut.triangulate_float64(v, ends)
-            if len(t) >= 3:
-                tris.append((kind, v, ends, t))
+        try:
+            tris += triangles(kind, byk[kind], k, ox, oy, kx)
+        except Exception:
+            # zone mal dessinée : on essaie chaque morceau, réparé, et on laisse seulement le mauvais
+            for g in byk[kind]:
+                try:
+                    tris += triangles(kind, [shapely.make_valid(g)], k, ox, oy, kx)
+                except Exception:
+                    G['bad'].value += 1
     e.var(len(tris))
     for kind, v, ends, t in tris:
         e.u8(kind)
@@ -536,6 +566,7 @@ def main():
     for x, y, a in pts:
         pt[key(x / DLON, y / DLAT)].append((x, y, a))
     G['pts'] = pt
+    G['bad'] = mp.get_context('fork').Value('i', 0)
     keys = sorted(set(roads) | set(areas) | set(pt) | set(G['bat']))
     if bbox:
         keys = [k for k in keys if bbox[0] <= ((k & 0xffff) + .5) * DLON <= bbox[2] and bbox[1] <= ((k >> 16) + .5) * DLAT <= bbox[3]]
@@ -557,6 +588,7 @@ def main():
         f.write(b'L3D1' + struct.pack('<I', len(idx)))
         for k, p, n in idx:
             f.write(struct.pack('<III', k, p, n))
+    log('zones réparées : %d, laissées de côté : %d' % (BAD[0], G['bad'].value))
     log('%s : %d cases, %.1f Mo (décompressé %.1f Mo, plus grosse case %d Ko)' % (out, len(idx), pos / 1e6, raw / 1e6, big // 1024))
 
 

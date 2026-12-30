@@ -88,12 +88,18 @@ final class World3D implements Closeable {
     static final class Label { String name; float x, y, dx, dy, len; int cls; }
 
     private byte[] raw = new byte[256 * 1024];
-    private int p;
+    private int p, end;
 
     private int u8() { return raw[p++] & 255; }
     private int var() {
         int v = 0, s = 0, b;
         do { b = raw[p++]; v |= (b & 127) << s; s += 7; } while (b < 0 && s < 35);
+        return v;
+    }
+    /** Un nombre d'éléments : jamais plus que d'octets restants (sinon la case est abîmée). */
+    private int count() {
+        int v = var();
+        if (v < 0 || v > end - p) throw new IllegalStateException("case abîmée");
         return v;
     }
     private int zz() { int v = var(); return (v >>> 1) ^ -(v & 1); }
@@ -122,6 +128,7 @@ final class World3D implements Closeable {
             throw new IOException("case abîmée");
         }
         p = 0;
+        end = n;
         Tile t = new Tile();
         t.key = key;
         t.ix = key & 0xffff;
@@ -131,6 +138,7 @@ final class World3D implements Closeable {
         areas(t);
         lines(t);
         volumes(t);
+        if (p > end) throw new IOException("case abîmée");
         for (Mesh m : vols) {
             if (m.ni == 0) continue;
             t.volV.add(m.vb());
@@ -160,6 +168,7 @@ final class World3D implements Closeable {
             v[o + 1] = (byte) (x >> 8);
         }
         void tri(int a, int b, int c) {
+            if (ni > 3 << 20) throw new IllegalStateException("case abîmée");
             if (ni + 3 > ix.length) ix = Arrays.copyOf(ix, ix.length * 2);
             ix[ni++] = (short) a;
             ix[ni++] = (short) b;
@@ -182,18 +191,26 @@ final class World3D implements Closeable {
     private void areas(Tile t) {
         Mesh g = new Mesh(8);
         int w = (int) Math.round(DLON * kx(t.iy) * 10), hgt = (int) Math.round(DLAT * KY * 10);
-        int n = var();
+        int n = count();
         for (int a = 0; a < n; a++) {
-            int kind = u8(), nv = var();
+            int kind = u8(), nv = count();
             int[] xs = new int[nv], ys = new int[nv];
             int x = 0, y = 0;
             for (int i = 0; i < nv; i++) { x += zz(); y += zz(); xs[i] = x; ys[i] = y; }
-            int nr = var();
+            int nr = count();
             int[] ends = new int[nr];
-            for (int i = 0; i < nr; i++) ends[i] = var();
-            int nt = var(), q = 0;
+            for (int i = 0; i < nr; i++) {
+                ends[i] = var();
+                if (ends[i] > nv || ends[i] <= (i == 0 ? 0 : ends[i - 1])) throw new IllegalStateException("case abîmée");
+            }
+            int nt = count(), q = 0;
             int[] tr = new int[nt * 3];
-            for (int i = 0; i < tr.length; i++) { q += zz(); tr[i] = q; }
+            for (int i = 0; i < tr.length; i++) {
+                q += zz();
+                if (q < 0 || q >= nv) throw new IllegalStateException("case abîmée");
+                tr[i] = q;
+            }
+            if (kind > 7) continue;
             if (kind != 3) {
                 if (g.nv + nv > 60000) continue;
                 int base = g.nv;
@@ -248,6 +265,7 @@ final class World3D implements Closeable {
     private Mesh cur;
 
     private void room(int nv) {
+        if (nv > 60000) throw new IllegalStateException("case abîmée");
         if (cur == null || cur.nv + nv > 60000) { cur = new Mesh(16); vols.add(cur); }
     }
 
@@ -327,20 +345,21 @@ final class World3D implements Closeable {
     }
 
     private void volumes(Tile t) {
-        int np = var();
+        int np = count();
         int[] px = new int[np], py = new int[np], pk = new int[np];
         for (int i = 0; i < np; i++) { pk[i] = u8(); px[i] = var() * 5; py[i] = var() * 5; }
         // les bâtiments d'abord, du plus gros au plus petit : au loin, on n'envoie que le début
         ArrayList<Mesh> forests = new ArrayList<>(vols);
         vols.clear();
         cur = null;
-        int nb = var();
+        int nb = count();
         t.buildings = nb;
         int[] xs = new int[128], ys = new int[128];
         boolean[] hid = new boolean[128];
         boolean far = true;
         for (int i = 0; i < nb; i++) {
-            int h = var() * 10, n = var();
+            int h = Math.min(20000, var() * 10), n = count();
+            if (n < 3) throw new IllegalStateException("case abîmée");
             if (n > xs.length) { xs = new int[n]; ys = new int[n]; hid = new boolean[n]; }
             for (int q = 0; q < n; q += 7) {
                 int m = u8();
@@ -428,14 +447,14 @@ final class World3D implements Closeable {
     private static final class Road { int c, fl, lay, lanes, name; float hw, phase; float[] x, y; int n; }
 
     private void lines(Tile t) {
-        int nn = var();
+        int nn = count();
         String[] names = new String[nn + 1];
         for (int i = 1; i <= nn; i++) {
-            int l = var();
+            int l = count();
             names[i] = new String(raw, p, l, java.nio.charset.Charset.forName("UTF-8"));
             p += l;
         }
-        int n = var();
+        int n = count();
         Road[] rs = new Road[n];
         for (int i = 0; i < n; i++) {
             Road r = rs[i] = new Road();
@@ -446,7 +465,8 @@ final class World3D implements Closeable {
             r.lanes = u8();
             r.phase = u8() / 20f;
             r.name = var();
-            r.n = var();
+            r.n = count();
+            if (r.n < 2) throw new IllegalStateException("case abîmée");
             r.x = new float[r.n];
             r.y = new float[r.n];
             int x = 0, y = 0;
