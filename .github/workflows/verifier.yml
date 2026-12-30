@@ -45,7 +45,7 @@ jobs:
           javac -d /tmp/banc app/src/main/java/be/pa/launcher208/Speedo.java outils/vitesse/Banc.java
           java -cp /tmp/banc be.pa.launcher208.Banc | tee vitesse-banc.txt
 
-      - name: Essais de solidité (sur ordinateur) : trames GPS, sauts, vitesse, voiture sur la carte, tunnel
+      - name: "Essais de solidité (sur ordinateur) : trames GPS, sauts, vitesse, voiture sur la carte, tunnel"
         if: always()
         run: |
           javac -encoding UTF-8 -d /tmp/fuzz app/src/main/java/be/pa/launcher208/Speedo.java app/src/main/java/be/pa/launcher208/Glide.java \
