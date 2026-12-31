@@ -18,15 +18,16 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - name: Fabriquer
         run: |
-          pip install --quiet osmium
+          pip install --quiet osmium shapely
           for url in https://download.geofabrik.de/europe/belgium-latest.osm.pbf \
                      https://download.openstreetmap.fr/extracts/europe/belgium-latest.osm.pbf; do
             curl -fsSL --retry 4 --retry-all-errors --retry-delay 10 -o belgium.osm.pbf "$url" && break
           done
           python3 -u outils/bandes/construire_bandes.py belgium.osm.pbf bandes.bin
           python3 -u outils/bandes/construire_marquages.py belgium.osm.pbf marquages.bin
-          ls -l bandes.bin marquages.bin
+          python3 -u outils/bandes/construire_lieux.py belgium.osm.pbf lieux.bin
+          ls -l bandes.bin marquages.bin lieux.bin
       - name: Publier
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload vue3d-donnees bandes.bin marquages.bin --clobber
+        run: gh release upload vue3d-donnees bandes.bin marquages.bin lieux.bin --clobber
