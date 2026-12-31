@@ -192,7 +192,8 @@ def area(t, ring):
     elif a in ('fuel', 'charging_station', 'hospital'):
         place(t, la, lo)
     elif a == 'place_of_worship':
-        if t.get('religion') == 'christian' and t.get('building') not in (None, 'no', 'chapel') and g.area > 170:
+        if t.get('religion') == 'christian' and g.area > 170 and (t.get('building') in ('church', 'cathedral', 'basilica')
+                or (t.get('building') not in (None, 'no', 'chapel') and t.get('denomination') in ('catholic', 'roman_catholic'))):
             q = g.minimum_rotated_rectangle
             if q.geom_type != 'Polygon':
                 return
@@ -245,7 +246,7 @@ def spires():
         poi(5, 0, c[2] or int(min(62, 24 + c[6] / 45)), c[3], c[0], c[1])
     for i, w in enumerate(towers):
         if i not in used:
-            poi(6, 0, w[2] or 25, w[3], w[0], w[1])
+            poi(6, 0, w[2], w[3], w[0], w[1])
 
 
 def place(t, la, lo):

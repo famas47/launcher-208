@@ -321,6 +321,9 @@ final class SettingsScreen extends Screen {
         add(s, row("Trajet en couleurs", "Bleu en ville, turquoise sur route, violet sur autoroute", new Widgets.Toggle(a, P.routeColors(), new Widgets.BoolCb() {
             @Override public void on(boolean v) { P.put(P.ROUTE_COLORS, v); }
         })), true);
+        add(s, row("Parkings et lieux", "Panneaux P, stations, bornes et hôpitaux dans la vue 3D", new Widgets.Toggle(a, P.places(), new Widgets.BoolCb() {
+            @Override public void on(boolean v) { P.put(P.PLACES, v); }
+        })), true);
         add(s, row("Nuit profonde", "Écran presque noir la nuit, dans la vue 3D", new Widgets.Toggle(a, P.deepNight(), new Widgets.BoolCb() {
             @Override public void on(boolean v) { P.put(P.DEEP_NIGHT, v); }
         })), true);

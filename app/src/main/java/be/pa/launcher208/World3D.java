@@ -31,6 +31,8 @@ final class World3D implements Closeable {
     static volatile Lanes lanes;
     /** Passages pour piétons et lignes d'arrêt, s'ils sont connus. */
     static volatile Marks marks;
+    /** Parkings, stations, églises..., s'ils sont connus. */
+    static volatile Places places;
     /** Toits en pente sur les maisons (un peu plus de triangles : pas pour les puces lentes). */
     static volatile boolean roofs = true;
 
@@ -95,7 +97,11 @@ final class World3D implements Closeable {
         int buildings, trees, bytes;
         float maxH;
         final ArrayList<Label> labels = new ArrayList<>();
+        final ArrayList<Spot> spots = new ArrayList<>();
     }
+
+    /** Un lieu utile (sorte : Places.FUEL...) : position (m dans la case). */
+    static final class Spot { int kind, flags, count; String name; float x, y; }
 
     /** Un nom de rue, au milieu d'un morceau de route : position (m dans la case), direction, importance. */
     static final class Label { String name; float x, y, dx, dy, len; int cls; }
@@ -149,6 +155,7 @@ final class World3D implements Closeable {
         vols.clear();
         cur = null;
         areas(t);
+        nearby(t);
         lines(t);
         t.groundV = grass.vb();
         t.groundI = grass.ib();
@@ -460,6 +467,7 @@ final class World3D implements Closeable {
             int n = g[2] > 11 ? 5 : 1;
             for (int i = 0; i < n; i++) { double a = i * 2.4; float r = n == 1 ? 0 : g[2] * 0.45f; tree(Math.round((g[0] + r * (float) Math.cos(a)) / UNIT), Math.round((g[1] + r * (float) Math.sin(a)) / UNIT)); }
         }
+        if (roofs) for (Spot s : t.spots) landmark(s);
         t.solids = Arrays.copyOf(solid, nSolid);
         t.town = nb >= 25;
         info = 0;
@@ -467,6 +475,9 @@ final class World3D implements Closeable {
         Mesh glow = new Mesh(8);
         if (roofs) {
             roadside();
+            roadSigns();
+            info = 0;
+            tint = 0;
             lamps(t, glow);
         }
         t.glowV = glow.vb();
@@ -737,7 +748,8 @@ final class World3D implements Closeable {
         road = rs;
         islands(rs);
         rails(rs);
-        java.util.List<Object[]> feet = feet(t);
+        feet = feet(t);
+        streets(t, rs);
         for (Road r : rs) if (r.c <= 5 && lanes != null && (r.fl & F_ROUND) == 0) lanesOf(t, r);
         for (Road r : rs) {
             r.h0 = r.next0 < 0 ? r.hw : (r.hw + rs[r.next0 >> 1].hw) / 2;
@@ -747,7 +759,7 @@ final class World3D implements Closeable {
         for (int pass = 0; pass < 4; pass++) {
             // au sol : petites voies d'accès, coins arrondis, rues, puis grandes routes
             for (int turn = 0; turn < (pass == 1 ? 3 : 1); turn++) {
-            if (pass == 1 && turn == 1) { t.walkFrom = m.ni; corners(m, rs, nodes); }
+            if (pass == 1 && turn == 1) { t.walkFrom = m.ni; corners(m, rs, nodes); if (roofs) roadBays(m); }
             if (pass == 1 && turn == 2) t.walkTo = m.ni;
             for (Road r : rs) if (pass(r) == pass && m.nv < 52000) {
                 boolean road = r.c <= 6;
@@ -777,6 +789,7 @@ final class World3D implements Closeable {
                 float d = (s < 0 ? g[5] : g[6]) + s * 5.2f;
                 bar(k, g[0] + g[2] * d, g[1] + g[3] * d, -g[2] * s, -g[3] * s, g[4] / 2, 0, g[4] / 2 - 0.3f, 0.22f, L_MARK);
             }
+            if (pass == 1 && roofs) bayLines(k);
             t.markEnd[pass / 2] = k.ni;
         }
         t.lineV = m.vb();
@@ -1131,6 +1144,339 @@ final class World3D implements Closeable {
                 }
             }
         }
+    }
+
+    // ---------- Parkings, places de stationnement, panneaux et monuments ----------
+    private java.util.List<Object[]> feet = new ArrayList<>();
+    private java.util.List<Places.Item> near = new ArrayList<>();
+    private final ArrayList<float[][]> lots = new ArrayList<>();       // contours des parkings (m dans la case)
+    private final ArrayList<float[]> bays = new ArrayList<>();         // places : x, y, direction, demi-largeur, demi-longueur, dans un parking ?
+    private final ArrayList<Object[]> kerbs = new ArrayList<>();       // rue, côtés, sens
+
+    private void nearby(Tile t) {
+        lots.clear();
+        bays.clear();
+        Places ps = places;
+        near = ps == null ? new ArrayList<Places.Item>() : ps.in(t.iy * DLAT, t.ix * DLON, (t.iy + 1) * DLAT, (t.ix + 1) * DLON);
+        double k = kx(t.iy), la0 = t.iy * DLAT, lo0 = t.ix * DLON;
+        Mesh keep = cur;
+        cur = grass;
+        for (Places.Item i : near) {
+            float x = (float) ((i.lon - lo0) * k), y = (float) ((i.lat - la0) * KY);
+            if (i.type == Places.POI) {
+                if (t.spots.size() > 60) continue;
+                Spot s = new Spot();
+                s.kind = i.kind;
+                s.flags = i.flags;
+                s.count = i.count;
+                s.name = i.name;
+                s.x = x;
+                s.y = y;
+                t.spots.add(s);
+            } else if (i.type == Places.LOT && i.la.length >= 3 && i.la.length < 400 && grass.nv + i.la.length < 60000) {
+                int n = i.la.length, base = grass.nv;
+                float[] fx = new float[n], fy = new float[n];
+                int[] xs = new int[n], ys = new int[n];
+                double ar = 0;
+                for (int q = 0; q < n; q++) {
+                    fx[q] = (float) ((i.lo[q] - lo0) * k);
+                    fy[q] = (float) ((i.la[q] - la0) * KY);
+                    xs[q] = Math.round(Math.max(-640, Math.min(640, fx[q])) / UNIT);
+                    ys[q] = Math.round(Math.max(-640, Math.min(640, fy[q])) / UNIT);
+                }
+                for (int q = 0, j = n - 1; q < n; j = q++) ar += (double) xs[j] * ys[q] - (double) xs[q] * ys[j];
+                for (int q = 0; q < n; q++) {
+                    int o = grass.need();
+                    grass.sh(o, xs[q]);
+                    grass.sh(o + 2, ys[q]);
+                    grass.sh(o + 4, G_PARKING);
+                    grass.sh(o + 6, 0);
+                }
+                ear(xs, ys, n, base, ar >= 0);
+                lots.add(new float[][]{fx, fy});
+            }
+        }
+        cur = keep;
+        for (Places.Item i : near) if ((i.type == Places.BAY || i.type == Places.STRIP) && bays.size() < 4000) {
+            float x = (float) ((i.lon - lo0) * k), y = (float) ((i.lat - la0) * KY);
+            if (i.w < 1 || i.l < 1) continue;
+            boolean in = false;
+            for (int q = 0; q < lots.size() && !in; q++) in = inside(lots.get(q), x, y);
+            bays.add(new float[]{x, y, (float) Math.toRadians(i.head), i.w / 2, i.l / 2, in ? 1 : 0, i.type == Places.STRIP ? 1 : 0});
+        }
+    }
+
+    static final int G_PARKING = 6;
+
+    private static boolean inside(float[][] p, float x, float y) {
+        boolean in = false;
+        for (int i = 0, j = p[0].length - 1; i < p[0].length; j = i++)
+            if (p[1][i] > y != p[1][j] > y && x < (p[0][j] - p[0][i]) * (y - p[1][i]) / (p[1][j] - p[1][i]) + p[0][i]) in = !in;
+        return in;
+    }
+
+    /** Rues bordées de stationnement : retrouvées dans la case, avec le bon côté. */
+    private void streets(Tile t, Road[] rs) {
+        kerbs.clear();
+        if (!roofs) return;
+        double k = kx(t.iy);
+        java.util.HashSet<Road> known = new java.util.HashSet<>();
+        for (Places.Item i : near) {
+            if (i.type != Places.STREET || i.la.length < 2) continue;
+            for (Road r : rs) {
+                if (r.c < 2 || r.c > 5 || (r.fl & (F_BRIDGE | F_TUNNEL | F_ROUND)) != 0 || known.contains(r)) continue;
+                int b = 1;
+                double best = 0;
+                for (int q = 1; q < r.n; q++) {
+                    double l = Math.hypot(r.x[q] - r.x[q - 1], r.y[q] - r.y[q - 1]);
+                    if (l > best) { best = l; b = q; }
+                }
+                if (best < 4) continue;
+                double x = (r.x[b] + r.x[b - 1]) / 2, y = (r.y[b] + r.y[b - 1]) / 2, dx = (r.x[b] - r.x[b - 1]) / best, dy = (r.y[b] - r.y[b - 1]) / best;
+                for (int q = 1; q < i.la.length; q++) {
+                    double ax = (i.lo[q - 1] - t.ix * DLON) * k - x, ay = (i.la[q - 1] - t.iy * DLAT) * KY - y, sx = (i.lo[q] - i.lo[q - 1]) * k, sy = (i.la[q] - i.la[q - 1]) * KY, l = Math.hypot(sx, sy);
+                    if (l < 0.5) continue;
+                    double u = -(ax * sx + ay * sy) / (l * l), c = (dx * sx + dy * sy) / l;
+                    if (u < 0 || u > 1 || Math.abs(c) < 0.985 || Math.abs(ax * sy - ay * sx) / l > 1) continue;
+                    int s = c > 0 ? i.sides : (i.sides & 1) << 1 | i.sides >> 1;
+                    known.add(r);
+                    kerbs.add(new Object[]{r, s, i.slant});
+                    break;
+                }
+            }
+        }
+    }
+
+    private static final float[] KERB_W = {2.0f, 4.3f, 4.8f}, KERB_STEP = {5.6f, 3.1f, 2.5f};
+
+    /** Le tronçon d'une route entre deux distances. */
+    private static float[][] slice(Road r, float a, float b) {
+        float[] x = new float[r.n + 2], y = new float[r.n + 2];
+        int n = 0;
+        float s = 0;
+        for (int i = 1; i < r.n; i++) {
+            float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], l = (float) Math.hypot(dx, dy);
+            if (l < 0.01f) continue;
+            if (s + l > a && s < b) {
+                if (n == 0) { float u = Math.max(0, a - s) / l; x[n] = r.x[i - 1] + u * dx; y[n++] = r.y[i - 1] + u * dy; }
+                float u = Math.min(1, (b - s) / l);
+                x[n] = r.x[i - 1] + u * dx;
+                y[n++] = r.y[i - 1] + u * dy;
+            }
+            s += l;
+        }
+        return n < 2 ? null : new float[][]{Arrays.copyOf(x, n), Arrays.copyOf(y, n)};
+    }
+
+    /** Début et fin du stationnement d'une rue : pas dans les carrefours. */
+    private static float[] span(Road r) {
+        float len = 0;
+        for (int i = 1; i < r.n; i++) len += Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
+        return new float[]{(r.fl & F_J0) != 0 ? r.hw + 4 : 0, len - ((r.fl & F_J1) != 0 ? r.hw + 4 : 0)};
+    }
+
+    /** Places au bord des rues : la chaussée s'élargit, le trottoir passe derrière. */
+    private void roadBays(Mesh m) {
+        for (float[] b : bays) if (b[5] == 0 && m.nv < 40000) {
+            float dx = (float) Math.sin(b[2]) * b[4], dy = (float) Math.cos(b[2]) * b[4];
+            ribbon(m, new float[]{b[0] - dx, b[0] + dx}, new float[]{b[1] - dy, b[1] + dy}, 2, b[3], L_ROAD, false, false, 0);
+        }
+        for (Object[] o : kerbs) {
+            Road r = (Road) o[0];
+            float[] se = span(r);
+            float[][] q = se[1] - se[0] < 6 ? null : slice(r, se[0], se[1]);
+            float w = KERB_W[(Integer) o[2]];
+            for (int side = -1; side <= 1 && q != null; side += 2) {
+                if (((Integer) o[1] & (side > 0 ? 1 : 2)) == 0 || m.nv > 45000) continue;
+                float[][] p = offset(q[0], q[1], q[0].length, side * (r.hw + w / 2 - 0.3f));
+                ribbon(m, p[0], p[1], p[0].length, w / 2, L_ROAD, false, false, 0);
+            }
+        }
+    }
+
+    /** Lignes blanches entre les places. Deux places voisines partagent la leur. */
+    private void bayLines(Mesh k) {
+        java.util.HashSet<Long> done = new java.util.HashSet<>();
+        for (float[] b : bays) {
+            if (k.nv > 52000) return;
+            if (b[6] == 1) continue;
+            float ux = (float) Math.sin(b[2]), uy = (float) Math.cos(b[2]);
+            for (int s = -1; s <= 1; s += 2) {
+                float x = b[0] + uy * b[3] * s, y = b[1] - ux * b[3] * s;
+                int gx = Math.round(x * 2), gy = Math.round(y * 2);
+                boolean known = false;
+                for (int q = 0; q < 9 && !known; q++) known = done.contains((long) (gx + q % 3 - 1) << 32 ^ (gy + q / 3 - 1 & 0xffffffffL));
+                if (known) continue;
+                done.add((long) gx << 32 ^ (gy & 0xffffffffL));
+                bar(k, x, y, ux, uy, 0, 0, 0.055f, b[4] - 0.1f, L_MARK);
+            }
+        }
+        for (Object[] o : kerbs) {
+            Road r = (Road) o[0];
+            float[] se = span(r);
+            int slant = (Integer) o[2];
+            float w = KERB_W[slant], step = KERB_STEP[slant];
+            if (se[1] - se[0] < 6) continue;
+            float s = 0, next = se[0] + 0.1f;
+            for (int i = 1; i < r.n; i++) {
+                float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], l = (float) Math.hypot(dx, dy);
+                if (l < 0.02f) continue;
+                dx /= l;
+                dy /= l;
+                for (; next < s + l && next < se[1] && k.nv < 52000; next += step) for (int side = -1; side <= 1; side += 2) {
+                    if (((Integer) o[1] & (side > 0 ? 1 : 2)) == 0) continue;
+                    float c = side * (r.hw + w / 2 - 0.3f), x = r.x[i - 1] + dx * (next - s) - dy * c, y = r.y[i - 1] + dy * (next - s) + dx * c;
+                    float ex = -dy * side + (slant == 1 ? -dx * side * 0.6f : 0), ey = dx * side + (slant == 1 ? -dy * side * 0.6f : 0), n = (float) Math.hypot(ex, ey);
+                    bar(k, x, y, ex / n, ey / n, 0, 0, 0.055f, w / 2 * n - 0.1f, L_MARK);
+                }
+                s += l;
+            }
+        }
+    }
+
+    // couleurs des panneaux : V_RED, et la teinte choisit rouge, blanc ou bleu
+    private static final byte RED = 0, WHITE = 100, BLUE = -100;
+
+    /** Une plaque verticale tournée vers (nx, ny). Points (droite, haut) dans le sens inverse des aiguilles d'une montre, en m. */
+    private float big = 1;   // les panneaux sont un peu plus grands que les vrais, pour rester lisibles
+
+    private void plate(int x, int y, float z, double nx, double ny, float out, byte color, float[] p, boolean back) {
+        int n = p.length / 2;
+        room(n);
+        int b = cur.nv, col = back ? V_POLE : V_RED;
+        tint = back ? 0 : color;
+        double s = back ? -1 : 1;
+        for (int i = 0; i < n; i++) {
+            int q = back ? n - 1 - i : i;
+            vert(x + (int) Math.round((-ny * p[2 * q] * big + nx * out) / UNIT), y + (int) Math.round((nx * p[2 * q] * big + ny * out) / UNIT),
+                    Math.round((z + p[2 * q + 1] * big) / UNIT), (int) (nx * 127 * s), (int) (ny * 127 * s), 0, col, x, y);
+        }
+        for (int i = 1; i + 1 < n; i++) cur.tri(b, b + i, b + i + 1);
+        tint = 0;
+    }
+
+    private static float[] disc(int n, float r, double from) {
+        float[] p = new float[2 * n];
+        for (int i = 0; i < n; i++) { p[2 * i] = (float) (r * Math.cos(from + i * 2 * Math.PI / n)); p[2 * i + 1] = (float) (r * Math.sin(from + i * 2 * Math.PI / n)); }
+        return p;
+    }
+
+    private static float[] rect(float x0, float y0, float x1, float y1) { return new float[]{x0, y0, x1, y0, x1, y1, x0, y1}; }
+
+    private static final float[] OCT = disc(8, 0.62f, Math.PI / 8), ROUND = disc(14, 0.58f, 0), TRI = {0, -0.62f, 0.70f, 0.56f, -0.70f, 0.56f}, TRI2 = {0, -0.32f, 0.44f, 0.41f, -0.44f, 0.41f};
+    /** « STOP » en petits rectangles : x0, y0, x1, y1 (cm). */
+    private static final int[][] STOP = {{-47, 13, -28, 18}, {-47, -2, -28, 3}, {-47, -18, -28, -13}, {-47, 3, -42, 13}, {-33, -13, -28, -2},
+            {-23, 13, -2, 18}, {-15, -18, -10, 13}, {3, 13, 22, 18}, {3, -18, 22, -13}, {3, -13, 8, 13}, {17, -13, 22, 13},
+            {28, -18, 33, 18}, {33, 13, 47, 18}, {33, -3, 47, 2}, {42, 2, 47, 13}};
+
+    /** Panneaux au bord de la route : stop, cédez le passage, sens interdit. */
+    private void roadSigns() {
+        int n = 0;
+        big = 1.25f;
+        for (Object[] o : feet) {
+            Foot f = (Foot) o[0];
+            Marks.Mark k = (Marks.Mark) o[1];
+            if ((k.kind != Marks.STOP && k.kind != Marks.YIELD) || Double.isNaN(k.head) || pass(f.r) != 1 || ++n > 60) continue;
+            float d = f.r.hw + 0.9f;
+            int x = Math.round((f.x + f.dy * d - f.dx * 0.6f) / UNIT), y = Math.round((f.y - f.dx * d - f.dy * 0.6f) / UNIT);
+            box(x, y, 0, k.kind == Marks.STOP ? 100 : 95, 2, V_POLE);
+            double nx = -f.dx, ny = -f.dy;
+            if (k.kind == Marks.STOP) {
+                plate(x, y, 2.5f, nx, ny, 0.06f, RED, OCT, false);
+                plate(x, y, 2.5f, nx, ny, 0.05f, RED, OCT, true);
+                for (int[] r : STOP) plate(x, y, 2.5f, nx, ny, 0.11f, WHITE, rect(r[0] / 100f, r[1] / 100f, r[2] / 100f, r[3] / 100f), false);
+            } else {
+                plate(x, y, 2.4f, nx, ny, 0.06f, RED, TRI, false);
+                plate(x, y, 2.4f, nx, ny, 0.05f, RED, TRI, true);
+                plate(x, y, 2.4f, nx, ny, 0.11f, WHITE, TRI2, false);
+            }
+        }
+        n = 0;
+        for (Road r : road) { // bout d'une rue à sens unique : interdit d'y entrer à l'envers
+            if (r.c < 3 || r.c > 5 || pass(r) != 1 || (r.fl & (F_ONEWAY | F_J1 | F_ROUND)) != (F_ONEWAY | F_J1) || r.next1 >= 0 || ++n > 40) continue;
+            float len = 0, s = 0;
+            for (int i = 1; i < r.n; i++) len += Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
+            float at = len - (r.cut1 >= 0 ? r.cut1 : r.hw + 5) - 0.5f;
+            if (len < 40) continue;
+            for (int i = 1; i < r.n; i++) {
+                float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], l = (float) Math.hypot(dx, dy);
+                if (l < 0.02f || s + l < at) { s += l; continue; }
+                dx /= l;
+                dy /= l;
+                float px = r.x[i - 1] + dx * (at - s) - dy * (r.hw + 0.9f), py = r.y[i - 1] + dy * (at - s) + dx * (r.hw + 0.9f);
+                int x = Math.round(px / UNIT), y = Math.round(py / UNIT);
+                box(x, y, 0, 95, 2, V_POLE);
+                plate(x, y, 2.45f, dx, dy, 0.06f, RED, ROUND, false);
+                plate(x, y, 2.45f, dx, dy, 0.05f, RED, ROUND, true);
+                plate(x, y, 2.45f, dx, dy, 0.11f, WHITE, rect(-0.42f, -0.10f, 0.42f, 0.10f), false);
+                break;
+            }
+        }
+    }
+
+    /** Colonne à n côtés, de rayon r0 en bas à r1 en haut (r1 = 0 : une pointe). */
+    private void column(int x, int y, int z0, int z1, double r0, double r1, int n, double turn, int col, byte color) {
+        room(n * 4);
+        for (int i = 0; i < n; i++) {
+            double a = turn + i * 2 * Math.PI / n, b = turn + (i + 1) * 2 * Math.PI / n, c = (a + b) / 2;
+            int nx = (int) (Math.cos(c) * 120), ny = (int) (Math.sin(c) * 120), nz = r1 < r0 * 0.5 ? 40 : 0, o = cur.nv;
+            tint = color;
+            vert(x + (int) (Math.cos(a) * r0), y + (int) (Math.sin(a) * r0), z0, nx, ny, nz, col, x, y);
+            vert(x + (int) (Math.cos(b) * r0), y + (int) (Math.sin(b) * r0), z0, nx, ny, nz, col, x, y);
+            vert(x + (int) (Math.cos(b) * r1), y + (int) (Math.sin(b) * r1), z1, nx, ny, nz, col, x, y);
+            vert(x + (int) (Math.cos(a) * r1), y + (int) (Math.sin(a) * r1), z1, nx, ny, nz, col, x, y);
+            cur.tri(o, o + 1, o + 2);
+            cur.tri(o, o + 2, o + 3);
+        }
+    }
+
+    /** Clochers, tours, éoliennes et châteaux d'eau : la hauteur vient de la carte, la forme est simplifiée. */
+    private void landmark(Spot s) {
+        int x = Math.round(s.x / UNIT), y = Math.round(s.y / UNIT);
+        double h = Math.max(8, Math.min(200, s.count));
+        byte wall;
+        switch (s.kind) {
+            case Places.CHURCH: case Places.TOWER:
+                double half = s.kind == Places.CHURCH ? 2.7 + h / 40 : 3 + h / 25, eave;
+                // le bâtiment dessous, s'il est connu : la flèche le dépasse
+                float under = 0;
+                for (int i = 0; i + 3 < nSolid; i += 4) if (Math.hypot(solid[i] - s.x, solid[i + 1] - s.y) < Math.max(4, solid[i + 2] * 0.8)) under = Math.max(under, solid[i + 3]);
+                if (s.count < 8) h = under > 12 ? under * 1.2 : 25;
+                h = Math.min(200, Math.max(h, under * 1.2));
+                eave = Math.max(under, h * (s.kind == Places.CHURCH ? 0.62 : 0.76));
+                about(x, y, half, h, x * 31 ^ y);
+                wall = tint;
+                column(x, y, 0, (int) (eave * 50), half * 70, half * 70, 4, Math.PI / 4, V_BUILDING, wall);
+                column(x, y, (int) (eave * 50), (int) (h * 50), half * 74, 0, 4, Math.PI / 4, V_ROOF, (byte) -90);
+                break;
+            case Places.WATER:
+                h = s.count > 8 ? h : 30;
+                about(x, y, 6, h, 1);
+                column(x, y, 0, (int) (h * 34), 130, 130, 10, 0, V_RED, WHITE);
+                column(x, y, (int) (h * 34), (int) (h * 40), 130, 420, 10, 0, V_RED, WHITE);
+                column(x, y, (int) (h * 40), (int) (h * 47), 420, 420, 10, 0, V_RED, WHITE);
+                column(x, y, (int) (h * 47), (int) (h * 50), 420, 0, 10, 0, V_ROOF, (byte) -90);
+                break;
+            case Places.WIND:
+                big = 1;
+                h = s.count > 20 ? Math.min(150, h) : 90;
+                about(x, y, 2, h, 1);
+                column(x, y, 0, (int) (h * 50), 110, 60, 8, 0, V_RED, WHITE);
+                tint = WHITE;
+                box(x, y, (int) (h * 50) - 60, (int) (h * 50) + 80, 90, V_RED);
+                double nx = -0.707, ny = -0.707; // face au vent du sud-ouest
+                for (int i = 0; i < 3; i++) {
+                    double a = 0.4 + (x & 15) * 0.13 + i * 2 * Math.PI / 3, l = h * 0.5, c = Math.cos(a), q = Math.sin(a);
+                    float[] p = {(float) (-q * 1.1), (float) (c * 1.1), (float) (q * 1.3), (float) (-c * 1.3), (float) (c * l), (float) (q * l)};
+                    plate(x, y, (float) h, nx, ny, 2.2f, WHITE, new float[]{p[0], p[1], p[2], p[3], p[4], p[5]}, false);
+                    plate(x, y, (float) h, -nx, -ny, -2.1f, WHITE, new float[]{-p[2], p[3], -p[0], p[1], -p[4], p[5]}, false);
+                }
+                break;
+            default:
+                return;
+        }
+        info = 0;
+        tint = 0;
     }
 
     private Road[] road;   // routes de la case en cours (telles que dans le fichier)

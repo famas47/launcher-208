@@ -66,6 +66,7 @@ final class Render3D {
     }
 
     /** Fabrique l'image d'un texte (fil de dessin) : numéro de texture, et sa taille en pixels d'écran dans size. */
+    /** style : T_DAY, T_NIGHT ou T_DEST ; plus la sorte de lieu (Places.FUEL...) × 16. */
     interface TextMaker { int make(String text, int style, int[] size); }
     static final int T_DAY = 0, T_NIGHT = 1, T_DEST = 2;
     TextMaker text;
@@ -311,11 +312,11 @@ final class Render3D {
     // ---------- Couleurs ----------
     /** Zones 0-7, lignes 8-15, volumes (murs, toits) 16-23, puis brume, ciel, bord des routes, itinéraire. */
     private static final int[] DAY = {
-            0xE9EBEE, 0xE3EADB, 0xD0E2C3, 0xB5D0A6, 0xA9CDEB, 0xEFE6CF, 0, 0,
+            0xE9EBEE, 0xE3EADB, 0xD0E2C3, 0xB5D0A6, 0xA9CDEB, 0xEFE6CF, 0xCFD4DB, 0,
             0xF4F5F6, 0xC9CED6, 0x8A9099, 0xA9CDEB, 0xFFFFFF, 0x2F6BFF, 0xDADDE2, 0xBCC2CC,
             0xE9E6E1, 0xA3C596, 0x93BC84, 0x8C939D, 0xFBFAF8, 0xB9D6AC, 0xAFD19F, 0x7B8087};
     private static final int[] NIGHT = {
-            0x232831, 0x232C2C, 0x24352D, 0x20342B, 0x16304A, 0x2A2A26, 0, 0,
+            0x232831, 0x232C2C, 0x24352D, 0x20342B, 0x16304A, 0x2A2A26, 0x394150, 0,
             0x2C313A, 0x3F4755, 0x79818E, 0x16304A, 0xB9C2CF, 0x3F86FF, 0x2B303A, 0x434B59,
             0x39404E, 0x274536, 0x2B4D3B, 0x596070, 0x4B5464, 0x31553F, 0x355F47, 0x6B7486};
     // brume (horizon), haut du ciel, bord des routes, ombre
@@ -388,7 +389,7 @@ final class Render3D {
             pal[i * 3 + 2] *= (1 - 0.10f * d) * wet;
             boolean top = i == 20 || i == 21 || i == 22 || i == 17 || i == 18;
             if (i < 4 || i == 5 || i == 8 || top) blend(pal, i, 0xF6F8FB, 0x5C677C, sn * (i == 17 || i == 18 ? 0.45f : 0.8f));
-            else if (i == 9 || i == 15) blend(pal, i, 0xE3E7EC, 0x4A5466, sn * 0.45f);
+            else if (i == 9 || i == 15 || i == 6) blend(pal, i, 0xE3E7EC, 0x4A5466, sn * 0.45f);
         }
         for (int i = 0; i < 2; i++) blend(roof, i, 0xF6F8FB, 0x5C677C, sn * 0.85f);
         // nuit profonde : presque noir, les routes et l'itinéraire restent lisibles
@@ -461,7 +462,7 @@ final class Render3D {
     private static final String GROUND_F = HEAD + FOG + "varying vec3 vC;varying vec2 vP;varying vec3 vW;uniform vec3 uTop;uniform vec2 uT;"
             + "void main(){vec3 c=vC;if(vW.z>.5&&uT.y>0.){vec2 q=vW.xy;float r=length(vP)*uT.y;float f=clamp(1.3-r/150.,0.,1.);"
             + "float a=sin(q.x*.55+q.y*.35+uT.x*1.2+1.3*sin(q.y*.21-uT.x*.5)),b=sin(q.y*.83-q.x*.47-uT.x*.9+1.1*sin(q.x*.33+uT.x*.4));"
-            + "c=mix(c,uTop,.16+.10*a*b*f);c+=.10*f*smoothstep(.72,1.,a*b);}gl_FragColor=vec4(mix(c,uFog,fog(vP)),1.);}";
+            + "c=mix(c,uTop,.16+.10*a*b*f);c+=.05*f*smoothstep(.60,1.,a*b);}gl_FragColor=vec4(mix(c,uFog,fog(vP)),1.);}";
 
     // Lignes : largeur au moins d'un pixel (en s'effaçant plutôt qu'en clignotant), bords lissés
     private static final String LINE_V = "attribute vec4 aP;attribute vec2 aW;attribute vec2 aS;uniform mat4 uM;uniform vec4 uO;"
@@ -497,7 +498,7 @@ final class Render3D {
             + "if(abs(step(.02,f)-uG)>.5){vC=vec4(0.);vW=vec4(0.);\n#if FX>1\nvT=vec3(0.);\n#endif\ngl_Position=vec4(2.,2.,2.,1.);return;}}"
             + "float lo=low(c);float z=aP.z*uO.z*uK.w*lo;if(k>1.5&&abs(k-4.)>.5)p=c+(p-c)*lo;"
             + "vec3 n=aN.xyz;float l=max(dot(n,uS.xyz),0.);float top=step(.9,n.z)*step(k,3.5);int i=int(k+.5);"
-            + "vec3 b;float glow=0.;if(k>4.5){if(k>6.5)b=uX[2]*(.72+.32*max(n.z,0.));else if(k>5.5)b=uX[1];else{b=uX[0];glow=1.;}}else if(k>3.5)b=mix(uRoof[1],uRoof[0],smoothstep(-.35,-.05,aN.w))*(.95+.1*fract(aN.w*7.3));"
+            + "vec3 b;float glow=0.;if(k>4.5){if(k>6.5)b=uX[2]*(.72+.32*max(n.z,0.));else if(k>5.5){glow=.6;b=abs(aN.w)<.3?uX[1]:(aN.w>0.?vec3(1.08,1.09,1.10):vec3(.16,.42,.85))*uX[1].r;}else{b=uX[0];glow=1.;}}else if(k>3.5)b=mix(uRoof[1],uRoof[0],smoothstep(-.35,-.05,aN.w))*(.95+.1*fract(aN.w*7.3));"
             + "else{b=mix(uPal[i],uPal[i+4],max(top,step(1.5,k)*step(k,2.5)*max(n.z,0.)));"
             + "if(k<.5)b*=mix(uTint[int(clamp(floor((aN.w+1.)*2.),0.,3.))],vec3(1.),top)*(.98+.04*fract(aN.w*9.1));else if(k<2.5)b*=.93+.12*fract(aN.w*5.7);}"
             // pied des murs un peu plus sombre : les bâtiments sont posés, pas flottants
@@ -1641,7 +1642,7 @@ final class Render3D {
 
     // ---------- Noms des rues voisines, comme de petits panneaux ----------
     private static final class Tex { int id, w, h; long used; }
-    private static final class Sign { String name; float x, y, z, alpha, cost; double wx, wy; boolean want, dest; Tex tex; float sx, sy; }
+    private static final class Sign { String name; float x, y, z, alpha, cost; double wx, wy; boolean want, dest; int kind; Tex tex; float sx, sy; }
     private final HashMap<String, Tex> texts = new HashMap<>();
     private final ArrayList<Sign> signs = new ArrayList<>();
     private final ArrayList<Sign> cand = new ArrayList<>();
@@ -1666,13 +1667,13 @@ final class Render3D {
             Sign s = signs.get(i);
             if (s.tex == null) {
                 if (made) continue; // une image de texte au plus par image dessinée
-                String key = (s.dest ? "d" : v.night ? "n" : "j") + s.name;
+                String key = (s.dest ? "d" : v.night ? "n" : "j") + s.kind + s.name;
                 s.tex = texts.get(key);
                 if (s.tex == null) {
                     made = true;
                     int[] sz = new int[2];
                     Tex t = new Tex();
-                    t.id = text.make(s.name, s.dest ? T_DEST : v.night ? T_NIGHT : T_DAY, sz);
+                    t.id = text.make(s.name, (s.dest ? T_DEST : v.night ? T_NIGHT : T_DAY) | s.kind << 4, sz);
                     t.w = sz[0];
                     t.h = sz[1];
                     trim();
@@ -1712,12 +1713,53 @@ final class Render3D {
         if (old != null) GLES20.glDeleteTextures(1, new int[]{texts.remove(old).id}, 0);
     }
 
+    /** Parkings, stations, bornes, hôpitaux et monuments : P, pompe... avec leur nom ou leur nombre de places. */
+    volatile boolean showPlaces = true;
+
+    private void spots(View v, GpuTile g) {
+        if (!showPlaces) return;
+        for (int j = 0; j < g.t.spots.size(); j++) {
+            World3D.Spot p = g.t.spots.get(j);
+            double x = g.ox + p.x, y = g.oy + p.y, a = x * fx + y * fy, lat = Math.abs(x * fy - y * fx);
+            if (a < 16 || a > 280 || lat > 25 + a * 0.5 || (p.flags & Places.PRIVATE) != 0) continue;
+            String name = spotName(p);
+            if (name == null) continue;
+            Sign s = null;
+            float cost = (float) (a + lat * 1.2) - 45;
+            for (int q = 0; q < cand.size(); q++) if (cand.get(q).kind == p.kind && cand.get(q).name.equals(name)) s = cand.get(q);
+            if (s != null && s.cost <= cost) continue;
+            if (s == null) { s = new Sign(); cand.add(s); }
+            s.name = name;
+            s.kind = p.kind;
+            s.cost = cost;
+            s.wx = v.lon + x / kxOf(v);
+            s.wy = v.lat + y / World3D.KY;
+            s.z = p.kind >= Places.CHURCH ? 14 : 4;
+        }
+    }
+
+    private static double kxOf(View v) { return 111320.0 * Math.cos(Math.toRadians(v.lat)); }
+
+    static String spotName(World3D.Spot p) {
+        String n = p.name.trim();
+        switch (p.kind) {
+            case Places.PARKING: return (n.isEmpty() ? (p.flags & Places.UNDER) != 0 ? "Souterrain" : (p.flags & Places.LEVELS) != 0 ? "À étages" : "" : n)
+                    + (p.count > 0 ? (n.isEmpty() && (p.flags & 6) == 0 ? "" : " · ") + p.count + " places" : "");
+            case Places.FUEL: return n.isEmpty() ? "Carburant" : n;
+            case Places.CHARGE: return n.isEmpty() ? "Recharge" : n;
+            case Places.HOSPITAL: return n.isEmpty() ? "Hôpital" : n;
+            case Places.TOWER: case Places.SIGHT: return n.isEmpty() ? null : n;
+            default: return null;
+        }
+    }
+
     /** Choisit les noms utiles : rues qu'on va croiser, proches de l'axe de la route, sans se chevaucher. */
     private void pickSigns(View v, double kx) {
         cand.clear();
         for (int i = 0; i < draw.size(); i++) {
             GpuTile g = draw.get(i);
             if (g.dist > 330) continue;
+            spots(v, g);
             for (int j = 0; j < g.t.labels.size(); j++) {
                 World3D.Label l = g.t.labels.get(j);
                 if (v.street.startsWith(l.name)) continue;
@@ -1731,7 +1773,7 @@ final class Render3D {
                 lat = x * fy - y * fx;
                 if (a < 22 || a > 300 || Math.abs(lat) > 20 + a * 0.45) continue;
                 Sign s = null;
-                for (int q = 0; q < cand.size(); q++) if (cand.get(q).name.equals(l.name)) s = cand.get(q);
+                for (int q = 0; q < cand.size(); q++) if (cand.get(q).kind == 0 && cand.get(q).name.equals(l.name)) s = cand.get(q);
                 float cost = (float) (a + Math.abs(lat) * 1.2 + l.cls * 9);
                 if (s != null && s.cost <= cost) continue;
                 if (s == null) { s = new Sign(); cand.add(s); }
@@ -1758,12 +1800,13 @@ final class Render3D {
         }
         for (int i = 0; i < signs.size(); i++) signs.get(i).want = false;
         java.util.Collections.sort(cand, BY_COST);
-        int kept = 0;
-        for (int i = 0; i < cand.size() && kept < MAX_SIGNS; i++) {
+        int kept = 0, useful = 0;
+        for (int i = 0; i < cand.size() && kept < MAX_SIGNS + 2; i++) {
             Sign c = cand.get(i);
+            if (c.kind > 0 ? useful >= 3 : kept - useful >= MAX_SIGNS) continue; // au plus 3 lieux et 5 rues
             // déjà affiché : il garde sa place (il ne saute pas d'un coin de rue à l'autre)
             Sign old = null;
-            for (int j = 0; j < signs.size(); j++) if (signs.get(j).name.equals(c.name) && signs.get(j).dest == c.dest) old = signs.get(j);
+            for (int j = 0; j < signs.size(); j++) if (signs.get(j).name.equals(c.name) && signs.get(j).dest == c.dest && signs.get(j).kind == c.kind) old = signs.get(j);
             if (old != null) {
                 double x = (old.wx - v.lon) * kx, y = (old.wy - v.lat) * World3D.KY;
                 if (x * fx + y * fy > 14) { c.wx = old.wx; c.wy = old.wy; } else old = null;
@@ -1773,7 +1816,7 @@ final class Render3D {
             c.sy = prj[1];
             // demi-largeurs en part d'écran : le texte garde sa taille, l'écran est plus ou moins large
             float as = Math.max(0.6f, (float) w / h), half = (0.052f + Math.min(30, c.name.length()) * 0.0122f) / as;
-            if (Math.abs(c.sx) + half > 0.98f || c.sy > 0.62) continue;
+            if (Math.abs(c.sx) + half > 0.98f || c.sy > (c.kind > 0 ? 0.70 : 0.62)) continue;
             if (c.sy > 0.40 && c.sx - half < -1 + 0.98f / as) continue;                    // vitesse et limitation
             if (c.sy < -0.70 && (c.sx - half < -1 + 1.2f / as || c.sx + half > 1 - 0.95f / as)) continue; // boutons du bas
             if (Math.abs(c.sx) - half < 0.25f / as && c.sy < -0.12) continue;             // jamais sur la voiture
@@ -1785,6 +1828,7 @@ final class Render3D {
             if (!free) continue;
             c.want = true;
             kept++;
+            if (c.kind > 0) useful++;
             if (old != null) old.want = true;
             else signs.add(c);
         }

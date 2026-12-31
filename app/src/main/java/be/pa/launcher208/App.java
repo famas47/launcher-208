@@ -53,6 +53,16 @@ public class App extends Application {
         }
     }
 
+    /** Parkings, stations, églises... (fichier livré avec l'appli). Pas sur le fil de l'écran. */
+    synchronized void places() {
+        if (World3D.places != null) return;
+        try {
+            World3D.places = Places.read(getAssets().open("routes/lieux.bin"));
+        } catch (Throwable t) {
+            CrashLog.soft("parkings et lieux", t);
+        }
+    }
+
     /** Bandes de circulation (fichier livré avec l'appli), ou null s'il est illisible. Pas sur le fil de l'écran. */
     synchronized Lanes lanes() {
         if (!lanesTried) {

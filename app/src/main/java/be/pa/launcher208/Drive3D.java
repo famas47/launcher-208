@@ -87,7 +87,8 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
         level = P.level3d();
         apply();
         r.text = this;
-        r.before = new Runnable() { @Override public void run() { App.I.lanes(); App.I.marks(); } };
+        r.showPlaces = P.places();
+        r.before = new Runnable() { @Override public void run() { App.I.lanes(); App.I.marks(); App.I.places(); } };
         beatH = beat();
         setEGLContextClientVersion(2);
         setEGLConfigChooser(new Chooser());
@@ -304,6 +305,7 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
 
     /** Petit panneau : le nom de la rue sur une pastille (rouge avec un point pour l'arrivée). */
     @Override public int make(String s, int style, int[] size) {
+        if (style >> 4 > 0) return place(s, style >> 4, (style & 15) == Render3D.T_NIGHT, size);
         float k = SCALE[QUALITY[level]], px = U.f(style == T_DEST ? 16 : 15) * k;
         if (s.length() > 30) s = s.substring(0, 29).trim() + "…";
         tp.setTextSize(px);
@@ -320,6 +322,56 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
         size[1] = h;
         return texture(b, false);
     }
+
+    private static final int[] PLACE_COLOR = {0, 0xFF1E8E5A, 0xFF0E9FB8, 0xFFE0474B, 0xFF1F6FE0, 0, 0xFF8A5A2B, 0, 0, 0xFF8A5A2B};
+
+    /** Un lieu : pastille de couleur avec P, H, une pompe, un éclair ou une tour, puis le nom. */
+    private int place(String s, int kind, boolean night, int[] size) {
+        float px = U.f(14) * SCALE[QUALITY[level]];
+        if (s.length() > 26) s = s.substring(0, 25).trim() + "…";
+        tp.setTextSize(px);
+        tp.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tp.setColor(night ? 0xFFE8EBF0 : 0xFF1B2027);
+        Paint.FontMetrics m = tp.getFontMetrics();
+        int h = (int) Math.ceil(m.descent - m.ascent + px * 0.6f) + 2, w = s.isEmpty() ? h : (int) Math.ceil(h + tp.measureText(s) + px * 0.9f);
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        float r = h * 0.28f, q = h * 0.11f, o = h - 2 * q;
+        bp.setColor(night ? 0xE6262B34 : 0xF0FFFFFF);
+        c.drawRoundRect(new RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), r, r, bp);
+        bp.setColor(PLACE_COLOR[kind]);
+        c.drawRoundRect(new RectF(q, q, h - q, h - q), r * 0.75f, r * 0.75f, bp);
+        if (!s.isEmpty()) c.drawText(s, h + px * 0.15f, h / 2f - (m.ascent + m.descent) / 2, tp);
+        bp.setColor(0xFFFFFFFF);
+        if (kind == Places.PARKING || kind == Places.HOSPITAL) {
+            tp.setColor(0xFFFFFFFF);
+            tp.setTextSize(px * 1.15f);
+            tp.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+            String l = kind == Places.PARKING ? "P" : "H";
+            m = tp.getFontMetrics();
+            c.drawText(l, h / 2f - tp.measureText(l) / 2, h / 2f - (m.ascent + m.descent) / 2, tp);
+        } else {
+            android.graphics.Path p = new android.graphics.Path();
+            float[] d = kind == Places.CHARGE ? BOLT : kind == Places.FUEL ? PUMP : SPIRE;
+            for (int i = 0; i < d.length; i += 2) {
+                float x = q + d[i] * o, y = q + d[i + 1] * o;
+                if (i == 0) p.moveTo(x, y); else p.lineTo(x, y);
+            }
+            p.close();
+            c.drawPath(p, bp);
+            if (kind == Places.FUEL) {
+                bp.setColor(PLACE_COLOR[kind]);
+                c.drawRect(q + 0.33f * o, q + 0.27f * o, q + 0.53f * o, q + 0.44f * o, bp);
+            }
+        }
+        size[0] = w;
+        size[1] = h;
+        return texture(b, false);
+    }
+
+    private static final float[] BOLT = {0.58f, 0.14f, 0.26f, 0.56f, 0.46f, 0.56f, 0.40f, 0.87f, 0.74f, 0.43f, 0.53f, 0.43f};
+    private static final float[] PUMP = {0.26f, 0.20f, 0.60f, 0.20f, 0.60f, 0.48f, 0.72f, 0.48f, 0.72f, 0.36f, 0.64f, 0.27f, 0.69f, 0.22f, 0.80f, 0.34f, 0.80f, 0.70f, 0.66f, 0.70f, 0.66f, 0.56f, 0.60f, 0.56f, 0.60f, 0.82f, 0.26f, 0.82f};
+    private static final float[] SPIRE = {0.50f, 0.12f, 0.66f, 0.42f, 0.66f, 0.84f, 0.34f, 0.84f, 0.34f, 0.42f};
 
     private static final int T_DEST = Render3D.T_DEST;
 }
