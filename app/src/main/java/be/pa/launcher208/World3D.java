@@ -798,9 +798,9 @@ final class World3D implements Closeable {
             for (int k = -1; k <= 1; k += 2) {
                 if ((t & (k < 0 ? Lanes.LEFT : Lanes.RIGHT)) == 0) continue;
                 float b = up ? -0.6f : 0.45f;
-                stroke(m, x, y, dx, dy, 0, b, k * 0.95f, b + 0.75f);
+                stroke(m, x, y, dx, dy, 0, b, k * 0.7f, b + 0.55f);
                 float ux = (dy * k * 0.95f + dx * 0.75f) / 1.21f, uy = (-dx * k * 0.95f + dy * 0.75f) / 1.21f; // sens de la branche
-                tip(m, x + dy * k * 0.8f + dx * (b + 0.63f), y - dx * k * 0.8f + dy * (b + 0.63f), ux, uy);
+                tip(m, x + dy * k * 0.52f + dx * (b + 0.41f), y - dx * k * 0.52f + dy * (b + 0.41f), ux, uy);
             }
             return;
         }

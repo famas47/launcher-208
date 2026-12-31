@@ -117,7 +117,7 @@ final class Trend {
         if (Double.isNaN(kt)) return 0;
         double d = Math.min(5, (ms - kt) / 1000);
         double x = d <= 0 ? kv + ka * Math.max(-3, d) : kv + ka * TAU * (1 - Math.exp(-d / TAU));
-        return Math.max(0, x);
+        return Math.max(0, Math.min(90, x));
     }
 
     /** La puce dit que la voiture est arrêtée. */

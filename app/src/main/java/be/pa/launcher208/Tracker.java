@@ -143,7 +143,7 @@ final class Tracker {
         int before = lane.fromRight();
         lastInfo = o.info;
         if (mps > 0.7) lane.update(o.info, y, o.head, side, mps, acc, fresh ? 1 : dt, turned, move, dist);
-        o.lane = lane.lane();
+        o.lane = Math.max(0, Math.min(o.lanes - 1, lane.lane()));
         o.sure = lane.sure();
         if (o.info.same(was) && Math.abs(turned) < 40) o.jump = (before - lane.fromRight()) * o.info.lw;
         o.offset = o.info.center(Math.min(o.lane, o.info.n - 1));
