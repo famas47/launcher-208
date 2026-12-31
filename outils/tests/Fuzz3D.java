@@ -20,6 +20,8 @@ public class Fuzz3D {
         idx(t.groundV, t.groundI, 8, w + " sol");
         idx(t.lineV, t.lineI, 16, w + " lignes");
         idx(t.markV, t.markI, 16, w + " marquages");
+        idx(t.glowV, t.glowI, 8, w + " lampadaires");
+        ok(t.walkFrom <= t.walkTo && t.walkTo <= t.lineEnd[1], w + " : trottoirs");
         for (int i = 0; i < t.volV.size(); i++) idx(t.volV.get(i), t.volI.get(i), 16, w + " volumes");
         ok(t.volV.isEmpty() || t.volFar <= t.volI.get(0).capacity() / 2, w + " : fin des gros bâtiments");
         ok(t.lineEnd[3] == t.lineI.capacity() / 2 && t.markEnd[1] == t.markI.capacity() / 2, w + " : groupes de lignes");

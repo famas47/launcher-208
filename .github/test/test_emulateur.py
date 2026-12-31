@@ -994,8 +994,9 @@ if os.path.exists(V3D):
         time.sleep(1)
     hook(theme=1)
     hook(meteo=73, soleil=25, soleil_az=200)  # neige, cran par cran
-    # crans de qualité plus bas
+    # crans de qualité plus bas, une saison à chaque fois
     for cran in (1, 2, 4):
+        hook(mois={1: 0, 2: 9, 4: 3}[cran])
         hook(**{'3d_cran': cran, '3d': 1})
         time.sleep(1)
         hook(vitesse=40)
