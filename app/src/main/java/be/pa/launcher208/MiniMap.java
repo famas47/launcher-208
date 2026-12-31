@@ -116,8 +116,9 @@ final class MiniMap {
     /** Position, cap et moment (ms) de ce qui est affiché (tests automatiques), ou null sans carte. */
     static double[] displayed() {
         MiniMap m = live;
-        if (m == null || !m.glide.ready()) return null;
-        return new double[]{m.glide.lat(), m.glide.lon(), m.glide.heading(), m.glide.time()};
+        double[] d = new double[5];
+        // lu d'un seul coup : en vue 3D, le mouvement avance sur un autre fil
+        return m != null && m.glide.read(d) ? new double[]{d[0], d[1], d[2], d[4]} : null;
     }
 
     /** État du suivi de la voiture (mode test). */

@@ -63,7 +63,7 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
     private volatile int every = 1;             // 1 : chaque image de l'écran, 2 : une sur deux
     private final double periodMs;              // durée d'une image de l'écran
     // cadence : un fil qui ne fait que suivre le rythme de l'écran
-    private final HandlerThread beat = new HandlerThread("cadence", Process.THREAD_PRIORITY_DISPLAY);
+    private static Handler beatShared;          // un seul fil pour toute la vie de l'appli (il dort sans vue 3D)
     private final Handler beatH;
     private final Object beatLock = new Object();
     private boolean running, kick;              // gardés par beatLock
@@ -85,8 +85,7 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
         level = P.level3d();
         apply();
         r.text = this;
-        beat.start();
-        beatH = new Handler(beat.getLooper());
+        beatH = beat();
         setEGLContextClientVersion(2);
         setEGLConfigChooser(new Chooser());
         setPreserveEGLContextOnPause(true);
@@ -111,6 +110,15 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
     }
 
     Render3D render() { return r; }
+
+    private static synchronized Handler beat() {
+        if (beatShared == null) {
+            HandlerThread t = new HandlerThread("cadence", Process.THREAD_PRIORITY_DISPLAY);
+            t.start();
+            beatShared = new Handler(t.getLooper());
+        }
+        return beatShared;
+    }
 
     private void apply() {
         r.quality = QUALITY[level];
@@ -161,7 +169,6 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
     void close() {
         dead = true;
         lastStats = stats();
-        beat.quit();
         r.stop();
     }
 
