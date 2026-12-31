@@ -1333,6 +1333,18 @@ final class World3D implements Closeable {
     }
 
     /** Pointe de flèche pleine : 1,1 m de long, 0,9 m de large. */
+    /** Pointe de flèche de n'importe quelle taille (dans la direction dx, dy). */
+    static void tip(Mesh m, float x, float y, float dx, float dy, float half, float len, float unit) {
+        float l = Math.max(1e-4f, (float) Math.hypot(dx, dy));
+        dx /= l;
+        dy /= l;
+        int a = m.nv;
+        lv(m, x, y, -dy, dx, half, 1, L_MARK, 0, unit);
+        lv(m, x, y, dy, -dx, half, -1, L_MARK, 0, unit);
+        lv(m, x + dx * len, y + dy * len, 0, 0, half, 0, L_MARK, 0, unit);
+        m.tri(a + 1, a + 2, a);
+    }
+
     private static void tip(Mesh m, float x, float y, float dx, float dy) {
         int a = m.nv;
         lv(m, x, y, -dy, dx, 0.46f, 1, L_MARK, 0, UNIT);

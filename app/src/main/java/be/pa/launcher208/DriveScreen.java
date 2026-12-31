@@ -30,12 +30,16 @@ final class DriveScreen extends Screen {
     private TextView navTitle, navInfo;
     private NavViews.Arrow navArrow;
     private NavViews.LaneRow navLanes;
+    private NavViews.Gauge gauge;
+    private NavViews.Progress progress;
+    private int speedInk;            // couleur normale du chiffre de la vitesse
     private NavViews.Sign sign;
     private ImageView playIcon;
     private boolean withMap, shown, mapPending;
     private boolean real3d;                 // vue 3D réelle, sur tout le panneau du milieu
     private View cover3d;                    // cache la surface tant que la première image n'est pas prête
     private Drive3D view3d;
+    private int lastInk;
     private int lastSpeed = Integer.MIN_VALUE, radioPoll; // -1 = vitesse inconnue (tiret)
 
     DriveScreen(HomeActivity a) { super(a); }
@@ -167,6 +171,8 @@ final class DriveScreen extends Screen {
         navLanes = new NavViews.LaneRow(a);
         navLanes.setVisibility(View.GONE);
         nt.addView(navLanes, U.lpm(U.WR, U.s(40), 0, 6, 0, 3));
+        progress = new NavViews.Progress(a);
+        nt.addView(progress, U.lpm(U.M, U.s(5), 0, 7, 0, 4));
         navBanner.addView(nt, U.lpm(U.WR, U.WR, 12, 0, 12, 0));
         TextView stop = U.tv(a, "✕", 20, Pal.text, 600);
         stop.setGravity(Gravity.CENTER);
@@ -212,7 +218,14 @@ final class DriveScreen extends Screen {
         mapBox.addView(sp, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 28, 4, 0, 0));
         gpsMsg = U.tv(a, "", 17, n ? 0xFFF5A524 : 0xFFB45309, 700);
         gpsMsg.setVisibility(View.GONE);
-        mapBox.addView(gpsMsg, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 30, 140, 0, 0));
+        mapBox.addView(gpsMsg, U.flm(U.WR, U.WR, Gravity.TOP | Gravity.LEFT, 30, P.gauge() ? 172 : 140, 0, 0));
+        speedInk = fg;
+        lastInk = 0;
+        gauge = null;
+        if (P.gauge()) {
+            gauge = new NavViews.Gauge(a);
+            mapBox.addView(gauge, U.flm(U.s(250), U.s(40), Gravity.TOP | Gravity.LEFT, 24, 128, 0, 0));
+        }
 
         // en haut au milieu : la prochaine manœuvre ; en haut à droite : l'heure et la température
         navBannerView();
@@ -520,7 +533,13 @@ final class DriveScreen extends Screen {
         if (!n.active || n.dest == null) {
             navBanner.setVisibility(View.GONE);
         } else {
+            if (navBanner.getVisibility() != View.VISIBLE) { // arrive en douceur depuis le haut
+                navBanner.setAlpha(0f);
+                navBanner.setTranslationY(-U.f(24));
+                navBanner.animate().alpha(1f).translationY(0).setDuration(260).start();
+            }
             navBanner.setVisibility(View.VISIBLE);
+            if (n.route != null && n.route.meters > 0) progress.set(n.arrived ? 1 : 1 - n.remainingM / Math.max(n.totalM, n.remainingM));
             Guide.Step st = n.next;
             if (n.arrived || st == null) {
                 navArrow.set("arrivee", 0, 0);
@@ -704,6 +723,13 @@ final class DriveScreen extends Screen {
         if (s != lastSpeed) {
             lastSpeed = s;
             speed.setText(s < 0 ? "–" : String.valueOf(s));
+        }
+        // couleur : orange au-dessus de la limitation, rouge à plus de 10 km/h au-dessus
+        if (speedInk != 0) {
+            int lim = App.I.nav.limit, over = lim > 0 && s >= 0 ? s - P.speedOffset() - lim : -1;
+            int ink = !P.speedColor() || over < 3 ? 0 : over > 10 ? (MiniMap.night() ? 0xFFFF6B6B : 0xFFD92D3A) : (MiniMap.night() ? 0xFFFFB454 : 0xFFC25B00);
+            if (ink != lastInk) { lastInk = ink; speed.setTextColor(ink == 0 ? speedInk : ink); }
+            if (gauge != null) gauge.set(s, lim, ink == 0 ? (MiniMap.night() ? 0xFF5B9BFF : 0xFF2F6BFF) : ink);
         }
     }
 

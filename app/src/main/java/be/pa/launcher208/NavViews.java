@@ -12,6 +12,77 @@ final class NavViews {
     private NavViews() { }
 
     /** Flèche blanche de la prochaine manœuvre (virage, rond-point, demi-tour, arrivée). */
+    /** Arc sous la vitesse : il se remplit avec elle ; un repère montre la limitation. */
+    static final class Gauge extends View {
+        private static final float MAX = 150;
+        private float shown;
+        private int speed, limit, color;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF box = new RectF();
+
+        Gauge(Context c) {
+            super(c);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        void set(int speed, int limit, int color) {
+            if (speed < 0) speed = 0;
+            if (speed == this.speed && limit == this.limit && color == this.color) return;
+            this.speed = speed;
+            this.limit = limit;
+            this.color = color;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            // rattrape la vitesse en douceur
+            shown += (speed - shown) * 0.22f;
+            if (Math.abs(speed - shown) < 0.4f) shown = speed;
+            float w = getWidth(), h = getHeight(), sw = U.f(7), r = (w * w / 4 + (h - 2 * sw) * (h - 2 * sw)) / (2 * (h - 2 * sw));
+            float half = (float) Math.toDegrees(Math.asin(Math.min(1, (w / 2 - sw) / r))), cy = h - sw - r;
+            box.set(w / 2 - r, cy - r, w / 2 + r, cy + r);
+            p.setStrokeWidth(sw);
+            p.setColor(MiniMap.night() ? 0x38FFFFFF : 0x26000000);
+            c.drawArc(box, 90 + half, -2 * half, false, p);
+            p.setColor(color);
+            float k = Math.min(1, shown / MAX);
+            if (k > 0.004f) c.drawArc(box, 90 + half, -2 * half * k, false, p);
+            if (limit > 0 && limit <= MAX) {
+                p.setColor(0xFFE0303A);
+                p.setStrokeWidth(sw * 1.7f);
+                c.drawArc(box, 90 + half - 2 * half * limit / MAX, 0.05f, false, p);
+            }
+            if (shown != speed) postInvalidateOnAnimation();
+        }
+    }
+
+    /** Trajet : la part déjà faite, en couleur. */
+    static final class Progress extends View {
+        private float part = -1;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF r = new RectF();
+
+        Progress(Context c) { super(c); }
+
+        void set(double done) {
+            float x = (float) Math.max(0, Math.min(1, done));
+            if (Math.abs(x - part) < 0.002f) return;
+            part = x;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            p.setColor(MiniMap.night() ? 0x33FFFFFF : 0x22000000);
+            r.set(0, 0, w, h);
+            c.drawRoundRect(r, h / 2, h / 2, p);
+            p.setColor(0xFF2F6BFF);
+            r.set(0, 0, Math.max(h, w * Math.max(0, part)), h);
+            c.drawRoundRect(r, h / 2, h / 2, p);
+        }
+    }
+
     /** Les bandes avant le carrefour : celles à prendre bien visibles, les autres effacées. */
     static final class LaneRow extends View {
         private Guide.Lane lane;

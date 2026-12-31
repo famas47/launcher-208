@@ -312,6 +312,18 @@ final class SettingsScreen extends Screen {
         add(s, row("Voix par le canal GPS", "Seulement si tu n'entends pas la voix autrement", new Widgets.Toggle(a, P.navVoiceGps(), new Widgets.BoolCb() {
             @Override public void on(boolean v) { P.put(P.NAV_VOICE_GPS, v); App.I.nav.voice.test(); }
         })), true);
+        add(s, row("Compteur en arc", "Sous la vitesse, dans la vue 3D", new Widgets.Toggle(a, P.gauge(), new Widgets.BoolCb() {
+            @Override public void on(boolean v) { P.put(P.GAUGE, v); }
+        })), true);
+        add(s, row("Vitesse en couleur", "Orange puis rouge au-dessus de la limitation", new Widgets.Toggle(a, P.speedColor(), new Widgets.BoolCb() {
+            @Override public void on(boolean v) { P.put(P.SPEED_COLOR, v); }
+        })), true);
+        add(s, row("Trajet en couleurs", "Bleu en ville, turquoise sur route, violet sur autoroute", new Widgets.Toggle(a, P.routeColors(), new Widgets.BoolCb() {
+            @Override public void on(boolean v) { P.put(P.ROUTE_COLORS, v); }
+        })), true);
+        add(s, row("Nuit profonde", "Écran presque noir la nuit, dans la vue 3D", new Widgets.Toggle(a, P.deepNight(), new Widgets.BoolCb() {
+            @Override public void on(boolean v) { P.put(P.DEEP_NIGHT, v); }
+        })), true);
         add(s, row("Panneaux de vitesse", "Limitation de la route où tu roules, en mode conduite", new Widgets.Toggle(a, P.speedSigns(), new Widgets.BoolCb() {
             @Override public void on(boolean v) { P.put(P.SPEED_SIGNS, v); }
         })), false);

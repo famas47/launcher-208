@@ -35,12 +35,16 @@ final class Render3D {
         double sunAz = Double.NaN, sunEl = Double.NaN; // soleil : direction et hauteur (°), NaN si l'heure est inconnue
         float rain, snow, fog, cloud; // météo, de 0 à 1
         boolean brake;         // la voiture freine
+        int blink;             // virage prévu tout proche : -1 à gauche, 1 à droite, 0 non (effet visuel)
+        double turnAt = -1;    // distance du prochain virage depuis le départ de l'itinéraire (m), pour la flèche au sol
+        double left = -1;      // distance jusqu'à l'arrivée (m)
+        boolean deep;          // nuit profonde : l'essentiel seulement
         int month = -1;        // mois (0 à 11), -1 si inconnu : couleur des arbres
         double moonAz = Double.NaN, moonEl, moonLit; // lune : direction, hauteur (°), part éclairée
     }
 
     /** Itinéraire à dessiner. */
-    static final class RouteLine { double[] lat, lon, cum; }
+    static final class RouteLine { double[] lat, lon, cum; byte[] kind; }
 
     volatile View view;
     private volatile RouteLine route;
@@ -50,9 +54,12 @@ final class Render3D {
     volatile String error = "";
 
     /** Itinéraire (ou aucun si null). Peut être appelé de n'importe quel fil. */
-    void setRoute(double[] lat, double[] lon, double[] cum) {
+    void setRoute(double[] lat, double[] lon, double[] cum) { setRoute(lat, lon, cum, null); }
+
+    /** @param kind couleur de chaque point : 0 ville, 1 route, 2 autoroute (null : une seule couleur) */
+    void setRoute(double[] lat, double[] lon, double[] cum, byte[] kind) {
         RouteLine r = null;
-        if (lat != null && lat.length > 1) { r = new RouteLine(); r.lat = lat; r.lon = lon; r.cum = cum; }
+        if (lat != null && lat.length > 1) { r = new RouteLine(); r.lat = lat; r.lon = lon; r.cum = cum; r.kind = kind != null && kind.length == lat.length ? kind : null; }
         route = r;
         near = null;
         routeNew = true;
@@ -318,8 +325,8 @@ final class Render3D {
     private float nightMix = -1;
 
     /** Changements en douceur : crépuscule, pluie, neige, brouillard, nuages, freins, voiture en mouvement. */
-    private final float[] now = new float[7];
-    private static final int DUSK = 0, RAIN = 1, SNOW = 2, FOG_ = 3, CLOUD = 4, BRAKE = 5, MOVE = 6;
+    private final float[] now = new float[10];
+    private static final int DUSK = 0, RAIN = 1, SNOW = 2, FOG_ = 3, CLOUD = 4, BRAKE = 5, MOVE = 6, DEEP = 7, FAST = 8, ARROW = 9;
     private boolean settling;
     private double palMs;
     private final double[] sun = {-0.62, -0.60, 0.50, 0.863}; // direction du soleil, longueur des ombres
@@ -347,6 +354,9 @@ final class Render3D {
         toward(CLOUD, unit(v.cloud), dt, 0.5);
         toward(BRAKE, v.brake ? 1 : 0, dt, v.brake ? 9 : 5);
         toward(MOVE, v.mps > 0.7 ? 1 : 0, dt, 1.5);
+        toward(DEEP, v.deep && v.night ? 1 : 0, dt, 0.8);
+        toward(FAST, unit((float) ((v.mps - 24) / 9)), dt, 0.6);
+        toward(ARROW, v.turnM >= 0 && v.turnM < 170 && v.turnAt > 0 ? 1 : 0, dt, 2);
         if (known && v.sunEl > -3) {
             double a = Math.toRadians(v.sunAz);
             sun[0] = Math.sin(a) * 0.863;
@@ -381,6 +391,14 @@ final class Render3D {
             else if (i == 9 || i == 15) blend(pal, i, 0xE3E7EC, 0x4A5466, sn * 0.45f);
         }
         for (int i = 0; i < 2; i++) blend(roof, i, 0xF6F8FB, 0x5C677C, sn * 0.85f);
+        // nuit profonde : presque noir, les routes et l'itinéraire restent lisibles
+        float dp = now[DEEP];
+        if (dp > 0) {
+            for (int i = 0; i < 24; i++) if (i != 12 && i != 13) blend(pal, i, 0, i >= 8 && i < 16 ? 0x20252E : 0x07090D, dp * (i >= 8 && i < 16 ? 0.75f : 0.88f));
+            blend(pal, 12, 0, 0x6E7683, dp * 0.7f);
+            for (int i = 0; i < 3; i++) blend(sky, i, 0, i == 2 ? 0x333A46 : 0x04060A, dp * 0.9f);
+            for (int i = 0; i < 2; i++) blend(roof, i, 0, 0x090B10, dp * 0.88f);
+        }
         mix(extra, 0, 0xEFF1F4, 0xFFE9B8);  // lampe
         mix(extra, 1, 0xE0474B, 0x9C3A40);  // rouge
         mix(extra, 2, 0x7FA98A, 0x274A3C);  // sapin
@@ -447,13 +465,13 @@ final class Render3D {
 
     // Lignes : largeur au moins d'un pixel (en s'effaçant plutôt qu'en clignotant), bords lissés
     private static final String LINE_V = "attribute vec4 aP;attribute vec2 aW;attribute vec2 aS;uniform mat4 uM;uniform vec4 uO;"
-            + "uniform vec4 uL;uniform vec3 uE;uniform float uR;uniform vec3 uPal[8];uniform vec4 uCol;"
+            + "uniform vec4 uL;uniform vec3 uE;uniform float uR;uniform vec3 uPal[8];uniform vec3 uKind[3];uniform vec4 uCol;"
             + "varying vec3 vC;varying vec2 vP;varying vec3 vD;varying float vA;"
             + "void main(){vec2 c=aP.xy*uO.z+uO.xy;vec4 q=uM*vec4(c,0.,1.);vec2 e=c-uE.xy;float d=length(e)+.01;"
             + "vec2 n=aP.zw/8192.;float px=max(q.w,1.)*uL.y*(1.+abs(dot(n,e))/d*(min(d/uE.z,14.)-1.));"
             + "float hw=aW.x*.01+uL.x;float h=max(hw,px*.55);vA=min(hw/h,1.)*uL.z;float o=h+px*.7;"
             + "vec2 p=c+n*o;vD=vec3(aS.x*o/px,h/px,(aW.y*.1-uL.w)*.1);vP=p/uR;"
-            + "vC=mix(uPal[int(aS.y+.5)],uCol.rgb,uCol.a);gl_Position=uM*vec4(p,0.,1.);}";
+            + "vC=mix(aS.y>7.5?uKind[int(aS.y-7.5)]:uPal[int(aS.y+.5)],uCol.rgb,uCol.a);gl_Position=uM*vec4(p,0.,1.);}";
     private static final String LINE_F = HEAD + FOG + "varying vec3 vC;varying vec2 vP;varying vec3 vD;varying float vA;uniform float uCut;"
             + "void main(){float a=clamp(vD.y-abs(vD.x)+.5,0.,1.)*vA;float f=fog(vP);vec3 c=vC;"
             // itinéraire : bord un peu plus foncé, comme un ruban posé sur la route
@@ -542,11 +560,17 @@ final class Render3D {
             + "void main(){float y=1.15-2.3*fract(aP.y+uT*aP.w);float x=aP.x*1.2;vec2 p=vec2(x+x*(.5-y*.35)*uQ.x,y);p+=vec2(x*uQ.x*.5,-1.)*uQ.y*aP.z*aP.w;"
             + "vA=1.-aP.z*.85;gl_PointSize=uQ.w*(.6+aP.w*.5);gl_Position=vec4(p,0.,1.);}";
     private static final String RAIN_F = HEAD + "varying float vA;uniform vec4 uCol;void main(){gl_FragColor=vec4(uCol.rgb,uCol.a*vA);}";
+    // Vitesse : des traits qui filent depuis l'horizon vers les bords
+    private static final String FAST_V = "attribute vec4 aP;uniform float uT;uniform float uH;varying float vA;"
+            + "void main(){float t=fract(aP.y+uT*aP.w)+aP.z*.05;float a=aP.x*2.6;vec2 d=vec2(sin(a)*1.35,-abs(cos(a))*.9-.1);float r=.45+t*t*1.3;"
+            + "vA=smoothstep(.55,1.1,r*abs(d.x))*(1.-aP.z*.6);gl_Position=vec4(d.x*r,uH*.8+d.y*r,0.,1.);}";
     private static final String SNOW_F = HEAD + "varying float vA;uniform vec4 uCol;void main(){vec2 d=gl_PointCoord*2.-1.;float a=clamp(1.3-dot(d,d)*1.3,0.,1.);gl_FragColor=vec4(uCol.rgb,uCol.a*a);}";
 
-    private static final String TEX_V = "attribute vec4 aP;uniform vec4 uQ;varying vec2 vT;void main(){vT=aP.zw;gl_Position=vec4(aP.xy*uQ.zw+uQ.xy,0.,1.);}";
-    private static final String TEX_F = HEAD + "varying vec2 vT;uniform sampler2D uT;uniform vec4 uA;uniform vec3 uB;uniform vec3 uD;"
-            + "void main(){vec4 c=mix(texture2D(uT,vT*uA.zw+uA.xy),texture2D(uT,vT*uA.zw+uB.xy),uB.z);gl_FragColor=vec4(c.rgb*uD,c.a);}";
+    private static final String TEX_V = "attribute vec4 aP;uniform vec4 uQ;uniform vec2 uLean;varying vec2 vT;void main(){vT=aP.zw;"
+            // uLean : la caisse penche (le bas reste sur la route)
+            + "vec2 p=aP.xy*uQ.zw;p.x+=(aP.y+1.)*uQ.w*uLean.x;p.y+=(aP.y+1.)*uQ.w*uLean.y+aP.x*uQ.w*uLean.x*.35;gl_Position=vec4(p+uQ.xy,0.,1.);}";
+    private static final String TEX_F = HEAD + "varying vec2 vT;uniform sampler2D uT;uniform vec4 uA;uniform vec3 uB;uniform vec4 uD;"
+            + "void main(){vec4 c=mix(texture2D(uT,vT*uA.zw+uA.xy),texture2D(uT,vT*uA.zw+uB.xy),uB.z);vec3 g=c.rgb*uD.rgb;g=mix(g,vec3(.93,.95,.98)*c.a*uD.rgb,uD.a*smoothstep(.20,.11,vT.y));gl_FragColor=vec4(g,c.a);}";
     private static final String TEXT_F = HEAD + "varying vec2 vT;uniform sampler2D uT;uniform float uO;void main(){gl_FragColor=texture2D(uT,vT)*uO;}";
     private static final String BLOB_F = HEAD + "varying vec2 vT;uniform vec4 uCol;void main(){vec2 d=vT*2.-1.;float a=1.-dot(d,d);"
             + "a=clamp(a*1.5,0.,1.);gl_FragColor=vec4(uCol.rgb,uCol.a*a*a*(3.-2.*a));}";
@@ -587,7 +611,7 @@ final class Render3D {
         return p;
     }
 
-    private Prog pGround, pLine, pVol, pShadow, pSky, pCar, pBlob, pText, pVolX, pSoft, pBeam, pRain, pSnow, pSkyX, pGlow;
+    private Prog pGround, pLine, pVol, pShadow, pSky, pCar, pBlob, pText, pVolX, pSoft, pBeam, pRain, pSnow, pSkyX, pGlow, pFast;
     private int rainBuf;
     private static final int DROPS = 220;
     private int quadBuf, planeBuf, routeV, routeI, routeN;
@@ -611,7 +635,10 @@ final class Render3D {
         pSoft = prog(FLAT_V, SOFT_F, "aP");
         pBeam = prog(FLAT_V, BEAM_F, "aP");
         pGlow = prog(GLOW_V, GLOW_F, "aP");
-        pSkyX = null;
+        pSkyX = pFast = null;
+        arrowKey = new int[2];
+        arrowOf = null;
+        arrowN = 0;
         pRain = pSnow = null;
         pShadow = prog(SHADOW_V, SHADOW_F, "aP", "aC", "aN");
         pSky = prog(SKY_V, SKY_F, "aP");
@@ -669,14 +696,23 @@ final class Render3D {
     private double fx, fy;
     private float horizon;
     private static final double FOV = 42;
-    private double pitch;
+    private double pitch, aimed, flyFrom = -1, restB, restH, drawnBack, drawnHigh;
+    private volatile boolean fly;
+
+    /** Nouveau trajet : montre le début du chemin vu d'en haut (voiture à l'arrêt ou presque). */
+    void overview() { fly = true; }
 
     /** Caméra souple derrière la voiture : elle tourne un peu après elle, recule avec la vitesse. */
     private void camera(View v) {
+        if (drawnBack != 0) { camBack = restB; camHigh = restH; }
         double dt = lastMs == 0 ? 0 : Math.max(0, Math.min(0.2, (v.timeMs - lastMs) / 1000));
         lastMs = v.timeMs;
         if (Double.isNaN(camHead) || Math.abs(Glide.wrap(v.head - camHead)) > 100) camHead = v.head;
-        double e = Glide.wrap(v.head - camHead);
+        // elle regarde un peu là où la route part (jamais loin de la voiture)
+        double hx = aheadXY[4], hy = aheadXY[5], aim = Math.hypot(hx, hy) < 12 ? 0 : Glide.wrap(Math.toDegrees(Math.atan2(hx, hy)) - v.head);
+        aim = v.mps < 0.5 ? aimed : Math.max(-13, Math.min(13, aim * 0.38));
+        aimed += (aim - aimed) * (1 - Math.exp(-dt * 1.6));
+        double e = Glide.wrap(v.head + aimed - camHead);
         camHead = Glide.norm(camHead + e * (1 - Math.exp(-dt * 3.2)));
         // au plus 20° de retard : la voiture reste vue de derrière
         double lag = Glide.wrap(v.head - camHead);
@@ -684,9 +720,20 @@ final class Render3D {
         double s = Math.min(1, v.mps / 33), near = v.turnM >= 0 && v.turnM < 160 ? 1 - v.turnM / 160 : 0;
         // plus haut à l'approche d'un virage de l'itinéraire : on voit mieux où il part
         double back = 18.5 + 14 * s, high = 9.8 + 7 * s + 5 * near;
+        // départ d'un trajet : la caméra monte pour montrer le début du chemin, puis redescend derrière la voiture
+        if (flyFrom < 0 && fly) { flyFrom = v.timeMs; fly = false; }
+        double up = 0;
+        if (flyFrom >= 0) {
+            double q = (v.timeMs - flyFrom) / 5200;
+            if (q >= 1 || q < 0) flyFrom = -1;
+            else { up = q < 0.35 ? q / 0.35 : q < 0.55 ? 1 : (1 - q) / 0.45; up = up * up * (3 - 2 * up); }
+        }
         double k = 1 - Math.exp(-dt * 1.2);
         camBack += (back - camBack) * k;
         camHigh += (high - camHigh) * k;
+        double keepB = camBack, keepH = camHigh;
+        camBack += 70 * up;
+        camHigh += 125 * up;
         double c = Math.toRadians(camHead);
         fx = Math.sin(c);
         fy = Math.cos(c);
@@ -705,6 +752,10 @@ final class Render3D {
         m[14] = (float) (-od * A + B);
         m[15] = (float) -od;
         horizon = (float) (Math.tan(pitch) / t);
+        drawnBack = camBack;
+        drawnHigh = camHigh;
+        restB = keepB;
+        restH = keepH;
     }
 
     private void row(int i, double[] a, double[] o, double k) {
@@ -813,7 +864,7 @@ final class Render3D {
 
         // --- itinéraire
         routeMesh(v);
-        if (routeN > 0) ribbon(v, 1f, R);
+        if (routeN > 0) { ribbon(v, 1f, R); arrow(v, R); }
 
         // --- volumes
         GLES20.glEnable(GLES20.GL_DEPTH_TEST);
@@ -828,6 +879,7 @@ final class Render3D {
                     pVolX = prog(VOL_V.replace("#define FX 0", "#define FX 2"), VOL_F.replace("#define FX 0", "#define FX 2"), "aP", "aC", "aN");
                     pSnow = prog(RAIN_V, SNOW_F, "aP");
                     pRain = prog(RAIN_V, RAIN_F, "aP");
+                    pFast = prog(FAST_V, RAIN_F, "aP");
                     pSkyX = prog(SKY_V, SKY_F.replace("#define FX 0", "#define FX 2"), "aP");
                 } catch (RuntimeException e) {
                     // cette puce refuse les effets les plus poussés : la vue continue sans eux
@@ -851,7 +903,7 @@ final class Render3D {
         for (int i = 0; i < 5; i++) GLES20.glUniform2f(p.uw(i), aheadXY[2 * i], aheadXY[2 * i + 1]);
         if (p == pVolX) {
             float n = nightMix;
-            GLES20.glUniform4f(p.u("uWin"), 0.60f * (1 - n) + 0.13f * n, 0.68f * (1 - n) + 0.16f * n, 0.77f * (1 - n) + 0.22f * n, n);
+            GLES20.glUniform4f(p.u("uWin"), 0.60f * (1 - n) + 0.13f * n, 0.68f * (1 - n) + 0.16f * n, 0.77f * (1 - n) + 0.22f * n, n * (1 - now[DEEP]));
             GLES20.glUniform3f(p.u("uLit"), 1f, 0.80f, 0.47f);
         }
         if (effects > 0) {
@@ -885,6 +937,8 @@ final class Render3D {
             GLES20.glDepthFunc(GLES20.GL_LESS);
         }
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        goal(v);
+        if (effects > 1) streaks(v);
         car(v);
         if (effects > 1) falling(v);
         if (text != null) signs(v);
@@ -1069,7 +1123,7 @@ final class Render3D {
 
     /** Lumière des lampadaires, la nuit ; plus vive et plus large sur une route mouillée. */
     private void streetLight(float R) {
-        float k = nightMix * (1 - 0.6f * now[DUSK]);
+        float k = nightMix * (1 - 0.6f * now[DUSK]) * (1 - now[DEEP]);
         if (k < 0.03f) return;
         use(pGlow, 1);
         common(pGlow, R);
@@ -1287,7 +1341,27 @@ final class Render3D {
         y = sm[1];
         n = x.length;
         World3D.Mesh ms = new World3D.Mesh(16);
-        World3D.ribbon(ms, x, y, n, 1.12f, World3D.L_ROUTE, false, true, 0, RUNIT);
+        // couleur selon la route : ville, route, autoroute (chaque morceau d'une couleur recouvre un peu le suivant)
+        if (r.kind == null) World3D.ribbon(ms, x, y, n, 1.12f, World3D.L_ROUTE, false, true, 0, RUNIT);
+        else {
+            int from = 0, at = i0Kind(r, v);
+            float len = 0, start = 0;
+            double sum = 0;
+            int cur = r.kind[at];
+            double base = r.cum[at];
+            for (int i = 1; i < n; i++) {
+                sum += Math.hypot(x[i] - x[i - 1], y[i] - y[i - 1]);
+                while (at + 1 < r.cum.length && r.cum[at + 1] < rNear + sum) at++;
+                len = (float) sum;
+                if (r.kind[at] != cur || i == n - 1) {
+                    int m = i - from + 1;
+                    World3D.ribbon(ms, java.util.Arrays.copyOfRange(x, from, i + 1), java.util.Arrays.copyOfRange(y, from, i + 1), m, 1.12f, 8 + cur, from > 0, i == n - 1, start, RUNIT);
+                    cur = r.kind[at];
+                    from = i;
+                    start = len;
+                }
+            }
+        }
         if (ms.nv > 65000) return;
         put(routeV, ms.vb(), false);
         put(routeI, ms.ib(), true);
@@ -1300,7 +1374,25 @@ final class Render3D {
         carS = 0;
         follow(v);
     }
-    private double lastSlide;
+    private double lastSlide, rNear;     // rNear : où commence la ligne dessinée, sur l'itinéraire (m)
+
+    /** Point de l'itinéraire où commence la ligne dessinée (elle part un peu derrière la voiture). */
+    private int i0Kind(RouteLine r, View v) {
+        double kx = 111320.0 * Math.cos(Math.toRadians(v.lat)), d = 0;
+        Near q = near;
+        if (q != null) { // longueur de la ligne derrière la voiture
+            double best = 1e9, s = 0;
+            for (int i = 0; i < q.lat.length; i++) {
+                if (i > 0) s += Math.hypot((q.lon[i] - q.lon[i - 1]) * kx, (q.lat[i] - q.lat[i - 1]) * World3D.KY);
+                double e = Math.hypot((q.lon[i] - v.lon) * kx, (q.lat[i] - v.lat) * World3D.KY);
+                if (e < best) { best = e; d = s; }
+            }
+            rNear = v.routeAlong - d;
+        } else rNear = rFrom;
+        int i = 0;
+        while (i + 2 < r.cum.length && r.cum[i + 1] < rNear) i++;
+        return i;
+    }
 
     /** Où est la voiture le long de la ligne dessinée ? (la ligne commence à elle) */
     private void follow(View v) {
@@ -1324,12 +1416,122 @@ final class Render3D {
         GLES20.glUniform3fv(pLine.u("uPal"), 8, pal, 24);
         GLES20.glUniform3f(pLine.u("uE"), (float) (-fx * camBack), (float) (-fy * camBack), (float) camHigh);
         GLES20.glUniform1f(pLine.u("uCut"), 1);
+        for (int i = 0; i < 3; i++) mix(kinds, i, KIND_DAY[i], KIND_NIGHT[i]);
+        GLES20.glUniform3fv(pLine.u("uKind"), 3, kinds, 0);
         GLES20.glUniform4f(pLine.u("uCol"), 0, 0, 0, 0);
         GLES20.glUniform4f(pLine.u("uL"), 0, pixel(), alpha, (float) carS);
         double kx = 111320.0 * Math.cos(Math.toRadians(v.lat));
         GLES20.glUniform4f(pLine.u("uO"), (float) ((rLon - v.lon) * kx), (float) ((rLat - v.lat) * World3D.KY), RUNIT, 0);
         linePointers(routeV);
         elements(routeI, 0, routeN);
+    }
+
+    /** Itinéraire : ville (bleu), route (turquoise), autoroute (violet). */
+    private static final int[] KIND_DAY = {0x2F6BFF, 0x0E9FB8, 0x6D4DF0}, KIND_NIGHT = {0x3F86FF, 0x1FB2C9, 0x8A6CFF};
+    private final float[] kinds = new float[9];
+
+    // ---------- Flèche au sol et arrivée ----------
+    private double arrowAt = -1;
+    private int arrowN;
+    private int[] arrowKey = new int[2];
+
+    /** Grande flèche blanche peinte sur l'itinéraire, à l'endroit exact du virage. */
+    private void arrow(View v, float R) {
+        float a = now[ARROW];
+        if (a <= 0 || rx == null) return;
+        // la ligne dessinée commence à rNear0 : le virage y est à carS + turnM
+        double at = carS + v.turnM;
+        if (v.turnM >= 0 && v.turnM < 170) {
+            if (rx != arrowOf || Math.abs(at - arrowAt) > 1.5) {
+                arrowOf = rx;
+                arrowAt = at;
+                float s0 = (float) (at - 13), s1 = (float) (at + 9);
+                float[] x = new float[40], y = new float[40];
+                int n = 0;
+                for (float s = Math.max(0, s0); s <= s1 && n < 39; s += 1.1f) {
+                    if (!onLine(s, prj)) break;
+                    if (n == 0) { arrowX = prj[0]; arrowY = prj[1]; }
+                    x[n] = prj[0] - arrowX;
+                    y[n++] = prj[1] - arrowY;
+                }
+                World3D.Mesh ms = new World3D.Mesh(16);
+                if (n > 8) {
+                    World3D.ribbon(ms, x, y, n, 0.42f, World3D.L_MARK, true, false, 0, World3D.UNIT);
+                    World3D.tip(ms, x[n - 1], y[n - 1], x[n - 1] - x[n - 3], y[n - 1] - y[n - 3], 1.15f, 2.6f, World3D.UNIT);
+                    if (arrowKey[0] == 0) GLES20.glGenBuffers(2, arrowKey, 0);
+                    put(arrowKey[0], ms.vb(), false);
+                    put(arrowKey[1], ms.ib(), true);
+                }
+                arrowN = n > 8 ? ms.ni : 0;
+            }
+        }
+        if (arrowN == 0) return;
+        use(pLine, 3);
+        common(pLine, R * 1.15f);
+        GLES20.glUniform1f(pLine.u("uCut"), 0);
+        GLES20.glUniform4f(pLine.u("uCol"), 1, 1, 1, 1);
+        GLES20.glUniform4f(pLine.u("uL"), 0, pixel(), 0.95f * a, 0);
+        double kx = 111320.0 * Math.cos(Math.toRadians(v.lat));
+        GLES20.glUniform4f(pLine.u("uO"), (float) ((rLon - v.lon) * kx) + arrowX, (float) ((rLat - v.lat) * World3D.KY) + arrowY, World3D.UNIT, 0);
+        linePointers(arrowKey[0]);
+        elements(arrowKey[1], 0, arrowN);
+    }
+
+    private float[] arrowOf;
+    private float arrowX, arrowY;     // origine de la flèche
+
+    private boolean onLine(float s, float[] out) {
+        if (rx == null || s < 0 || s > rs[rs.length - 1]) return false;
+        int lo = 0, hi = rs.length - 2;
+        while (lo < hi) { int q = (lo + hi + 1) >>> 1; if (rs[q] <= s) lo = q; else hi = q - 1; }
+        float l = rs[lo + 1] - rs[lo], t = l < 1e-5f ? 0 : (s - rs[lo]) / l;
+        out[0] = rx[lo] + t * (rx[lo + 1] - rx[lo]);
+        out[1] = ry[lo] + t * (ry[lo + 1] - ry[lo]);
+        return true;
+    }
+
+    /** Arrivée : un cercle de lumière au sol et un faisceau vertical, visibles de loin. */
+    private void goal(View v) {
+        Dest d = dest;
+        if (d == null) return;
+        RouteLine r = route;
+        double kx = 111320.0 * Math.cos(Math.toRadians(v.lat));
+        // au bout de l'itinéraire (sur la route), pas au milieu d'un bâtiment
+        double la = r == null ? d.lat : r.lat[r.lat.length - 1], lo = r == null ? d.lon : r.lon[r.lon.length - 1];
+        double x = (lo - v.lon) * kx, y = (la - v.lat) * World3D.KY, far = Math.hypot(x, y);
+        if (far > 900) return;
+        float beat = (float) (0.5 + 0.5 * Math.sin(v.timeMs / 420.0));
+        float a = (float) Math.min(1, (900 - far) / 250);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        for (int i = 0; i < 2; i++) {
+            double s = i == 0 ? 7.5 + 1.5 * beat : 4;
+            flat(pSoft, v, x, y, s, s, 0, s);
+            GLES20.glUniform4f(pSoft.u("uCol"), 0.90f, 0.28f, 0.30f, (i == 0 ? 0.45f : 0.75f) * a);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        }
+        if (!project(x, y, 0, prj)) return;
+        float px = prj[0], py = prj[1], w0 = Math.max(0.006f, 1.6f / prj[2]);
+        if (!project(x, y, 38, prj)) return;
+        use(pBlob, 1);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadBuf);
+        GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
+        GLES20.glUniform4f(pBlob.u("uQ"), px, (py + prj[1]) / 2, w0 * h / w * 2, (prj[1] - py) / 2);
+        GLES20.glUniform4f(pBlob.u("uCol"), 0.95f, 0.35f, 0.36f, (0.42f + 0.16f * beat) * a);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    /** Traînées de vitesse, très légères, sur les bords de l'image (plus de 90 km/h). */
+    private void streaks(View v) {
+        float a = now[FAST] * now[MOVE];
+        if (a <= 0 || pRain == null || pFast == null) return;
+        use(pFast, 1);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, rainBuf);
+        GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
+        GLES20.glUniform1f(pFast.u("uT"), (float) (v.timeMs / 1000 % 600 * 0.9));
+        GLES20.glUniform1f(pFast.u("uH"), horizon);
+        float c = 1 - 0.35f * (1 - nightMix);
+        GLES20.glUniform4f(pFast.u("uCol"), c, c, 1, (0.16f + 0.06f * (1 - nightMix)) * a);
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 2 * 70);
     }
 
     // ---------- La voiture ----------
@@ -1364,7 +1566,10 @@ final class Render3D {
         int b = a + 1;
         double mixK = Math.max(0, Math.min(1, k - a));
         float dim = 1 - 0.24f * nightMix;
-        GLES20.glUniform3f(pCar.u("uD"), dim, dim, 1 - 0.18f * nightMix);
+        float gold = now[DUSK] * (1 - 0.7f * now[CLOUD]); // carrosserie dorée au coucher du soleil, neige sur le toit
+        GLES20.glUniform4f(pCar.u("uD"), dim * (1 + 0.05f * gold), dim * (1 - 0.05f * gold), (1 - 0.18f * nightMix) * (1 - 0.16f * gold), 0.85f * now[SNOW]);
+        lean(v);
+        GLES20.glUniform2f(pCar.u("uLean"), (float) leanX, (float) leanY);
         GLES20.glUniform3f(pCar.u("uB"), b % 3 * cw, b / 3 * ch, (float) mixK);
         // 1 m = 91 pixels de l'image ; le centre de la voiture est au pixel (168, 161)
         double hw = 168 / 91.0 * mx, hh = 92 / 91.0 * my;
@@ -1374,11 +1579,45 @@ final class Render3D {
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
     }
 
+    private double leanX, leanY, leanHead = Double.NaN, leanV, leanMs;
+
+    /** La voiture penche un peu vers l'extérieur du virage, et se tasse au freinage. */
+    private void lean(View v) {
+        double dt = (v.timeMs - leanMs) / 1000;
+        leanMs = v.timeMs;
+        if (Double.isNaN(leanHead) || dt <= 0 || dt > 0.3) { leanHead = v.head; leanV = v.mps; return; }
+        double side = Math.toRadians(Glide.wrap(v.head - leanHead) / dt) * v.mps, push = (v.mps - leanV) / dt, k = 1 - Math.exp(-dt * 3.5);
+        leanHead = v.head;
+        leanV = v.mps;
+        leanX += (Math.max(-0.05, Math.min(0.05, -side * 0.013)) - leanX) * k;
+        leanY += (Math.max(-0.02, Math.min(0.02, push * 0.006)) - leanY) * k;
+    }
+
     /** Place des feux arrière dans l'image de la voiture (pixels), pour les vues 0, 8, 16, 24 et 32. */
     private static final float[][] LAMP = {{62, 98, 173, 104}, {74, 98, 204, 103}, {100, 103, 233, 103}, {130, 103, 262, 99}, {164, 105, 283, 98}};
 
+    /** Clignotant avant un virage de l'itinéraire (effet visuel : ce n'est pas celui de la vraie voiture). */
+    private void indicator(double k, double cy, double hw, double hh, int i) {
+        double q = Math.max(0, Math.min(3.999, k / 8));
+        float[] a = LAMP[(int) q], b = LAMP[(int) q + 1];
+        float t = (float) (q - (int) q);
+        double px = a[2 * i] + t * (b[2 * i] - a[2 * i]) + (i == 0 ? -9 : 9), py = a[2 * i + 1] + t * (b[2 * i + 1] - a[2 * i + 1]);
+        use(pBlob, 1);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadBuf);
+        GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
+        for (int g = 0; g < 2; g++) {
+            double r = g == 0 ? 34 : 13;
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, g == 0 ? GLES20.GL_ONE : GLES20.GL_ONE_MINUS_SRC_ALPHA);
+            GLES20.glUniform4f(pBlob.u("uQ"), (float) ((px - 168) / 168 * hw), (float) (cy - (py - 92) / 92 * hh), (float) (r * 1.15 / 168 * hw), (float) (r * 0.9 / 92 * hh));
+            GLES20.glUniform4f(pBlob.u("uCol"), 1f, 0.62f, 0.08f, g == 0 ? 0.6f : 1f);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
     /** Feux arrière : faibles la nuit, vifs quand la voiture freine. */
     private void lamps(double k, double cy, double hw, double hh) {
+        View vv = view;
+        if (vv != null && vv.blink != 0 && vv.timeMs % 700 < 380) indicator(k, cy, hw, hh, vv.blink > 0 ? 1 : 0);
         float on = Math.max(0.30f * nightMix, now[BRAKE]);
         if (on < 0.02f) return;
         double q = Math.max(0, Math.min(3.999, k / 8));
@@ -1560,7 +1799,7 @@ final class Render3D {
         View v = view;
         if (v == null || !settled()) return false;
         if (v.timeMs - lastBorn < 700 || Math.abs(Glide.wrap(v.head - camHead)) > 0.05) return false;
-        if (nightMix != (v.night ? 1 : 0) || settling) return false;
+        if (nightMix != (v.night ? 1 : 0) || settling || v.blink != 0 || flyFrom >= 0 || fly) return false;
         for (int i = 0; i < signs.size(); i++) if (signs.get(i).want != signs.get(i).alpha >= 1) return false;
         return true;
     }

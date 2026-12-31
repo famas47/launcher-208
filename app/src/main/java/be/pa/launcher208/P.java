@@ -147,6 +147,12 @@ final class P {
     static boolean navVoice() { return b(NAV_VOICE, true); }
     static boolean navVoiceGps() { return b(NAV_VOICE_GPS, false); }
     static int navVoiceVol() { int v = i(NAV_VOICE_VOL, 2); return v < 0 || v > 3 ? 2 : v; }
+    static final String DEEP_NIGHT = "nuitProfonde", ROUTE_COLORS = "trajetCouleurs", GAUGE = "compteurArc", SPEED_COLOR = "vitesseCouleur";
+    /** Nuit profonde : écran presque noir la nuit en mode conduite. */
+    static boolean deepNight() { return b(DEEP_NIGHT, false); }
+    static boolean routeColors() { return b(ROUTE_COLORS, true); }
+    static boolean gauge() { return b(GAUGE, true); }
+    static boolean speedColor() { return b(SPEED_COLOR, true); }
     static boolean speedSigns() { return b(SPEED_SIGNS, true); }
     static final int SPEED_OFFSET_MAX = 10;
     /** Écart du compteur (km/h, atteint dès 50 km/h) : +3 par défaut, ce qu'affichent en général les Peugeot. */

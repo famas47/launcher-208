@@ -301,13 +301,21 @@ final class MiniMap {
             if (v.mps > 1 && ac < -0.9) v.brake = true;
             else if (v.mps > 0.5 && ac > -0.4) v.brake = false;
             Nav nav = App.I.nav;
-            v.routeAlong = v.turnM = -1;
+            v.routeAlong = v.turnM = v.turnAt = -1;
+            v.blink = 0;
+            v.deep = P.deepNight();
             if (nav.active && nav.version == routeVersion) {
                 cut3d.cut(v.lat, v.lon, v.head, nav.segment());
                 v.routeAlong = cut3d.cutAlong();
                 // distance recalculée à chaque image : la caméra se rapproche du carrefour sans à-coups
                 Guide.Step step = nav.next;
-                if (step != null && !nav.arrived) v.turnM = Math.max(0, step.at - v.routeAlong);
+                if (step != null && !nav.arrived) {
+                    v.turnM = Math.max(0, step.at - v.routeAlong);
+                    boolean end = "arrivee".equals(step.action);
+                    if (!end) v.turnAt = step.at;
+                    // clignotant 4 à 5 s avant de tourner
+                    if (!end && Math.abs(step.angle) > 25 && v.turnM < Math.max(35, Math.min(110, v.mps * 4.5)) && v.mps > 0.5) v.blink = step.angle > 0 || step.action.startsWith("rp") ? 1 : -1;
+                }
             }
             if (!busy) lastMs = 0;
             return busy;
@@ -572,6 +580,26 @@ final class MiniMap {
         return p;
     }
 
+    private static Router.Route flown;
+
+    /** Couleur de chaque point de l'itinéraire : 0 ville, 1 route, 2 autoroute (null si inconnue). */
+    private static byte[] kinds(Router.Route r) {
+        try {
+            NavGraph g = App.I.navData.graphIfOpen();
+            if (g == null || r.edges == null || r.edgeFirstPoint == null) return null;
+            byte[] k = new byte[r.lat.length];
+            for (int i = 0; i < r.edges.length; i++) {
+                int e = r.edges[i] >> 1, a = r.edgeFirstPoint[i], b = i + 1 < r.edges.length ? r.edgeFirstPoint[i + 1] : k.length, lim = g.limit(e, r.edges[i] & 1);
+                byte c = (byte) (g.rank(e) == 0 || lim >= 110 ? 2 : lim >= 70 || lim == 0 && g.rank(e) <= 1 ? 1 : 0);
+                for (int p = a; p < b && p < k.length; p++) k[p] = c;
+            }
+            return k;
+        } catch (Throwable t) {
+            CrashLog.soft("couleurs de l'itinéraire", t);
+            return null;
+        }
+    }
+
     /** Dessine (ou enlève) l'itinéraire de la navigation en cours, s'il a changé. */
     void syncRoute() {
         if (three == null && (mv == null || routeLine == null)) return;
@@ -583,7 +611,11 @@ final class MiniMap {
             cut3d.set(r);
             if (r == null) { three.render().setRoute(null, null, null); three.render().setDest(null, 0, 0); }
             else {
-                three.render().setRoute(r.lat, r.lon, r.cum);
+                three.render().setRoute(r.lat, r.lon, r.cum, P.routeColors() ? kinds(r) : null);
+                if (r != flown) { // nouveau trajet demandé (pas un nouveau calcul en route) : petit survol
+                    if (nav.reroutes == 0 && App.I.speed() < 8) three.render().overview();
+                    flown = r;
+                }
                 three.render().setDest(nav.dest.name, nav.dest.lat, nav.dest.lon);
             }
             startAnimation();

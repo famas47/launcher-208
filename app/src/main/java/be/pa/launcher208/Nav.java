@@ -28,6 +28,7 @@ final class Nav {
     String state = "";          // « Nouveau calcul… », « Tu es arrivé », message d'erreur
     int version;                // change à chaque nouvel itinéraire (la carte le redessine)
     double remainingM, remainingS, offM;
+    double totalM;              // longueur du trajet depuis le vrai départ (nouveaux calculs compris)
     /** Prochaine instruction et distance jusqu'à elle (m). */
     Guide.Step next;
     double nextM;
@@ -88,6 +89,8 @@ final class Nav {
         offSince = 0;
         leftSince = 0;
         wrongWaySince = 0;
+        double done = reroutes == 0 ? 0 : Math.max(0, totalM - remainingM); // déjà parcouru avant ce nouveau calcul
+        totalM = done + r.meters;
         remainingM = r.meters;
         remainingS = r.seconds;
         version++;

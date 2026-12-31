@@ -51,6 +51,9 @@ final class NavData extends FileDl {
         return graph;
     }
 
+    /** Le réseau routier s'il est déjà ouvert (ne bloque jamais). */
+    NavGraph graphIfOpen() { return graph; }
+
     synchronized AddrIndex index() {
         if (index == null) open();
         return index;
