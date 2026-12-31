@@ -1093,8 +1093,8 @@ final class Render3D {
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE);
         double a = Math.toRadians(v.head), rx = Math.cos(a), ry = -Math.sin(a);
         for (int k = -1; k <= 1; k += 2) {
-            flat(pSoft, v, rx * 0.85 * k, ry * 0.85 * k, 0.5, 2.6, -2.6, 0.5);
-            GLES20.glUniform4f(pSoft.u("uCol"), 1f, 0.13f, 0.08f, 0.42f * on);
+            flat(pSoft, v, rx * 0.8 * k, ry * 0.8 * k, 0.95, 3.1, -2.2, 0.95);
+            GLES20.glUniform4f(pSoft.u("uCol"), 1f, 0.13f, 0.08f, 0.30f * on);
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
         }
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
