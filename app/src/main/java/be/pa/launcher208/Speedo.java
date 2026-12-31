@@ -154,8 +154,10 @@ final class Speedo {
     }
 
     /** Chiffre à afficher (km/h, comme le compteur), -1 si inconnu. */
-    synchronized int shown(double now, int offset) {
-        double m = mps(now);
+    synchronized int shown(double now, int offset) { return shown(mps(now), now, offset); }
+
+    /** Chiffre à afficher pour cette vitesse (m/s), sans clignotement entre deux chiffres. */
+    synchronized int shown(double m, double now, int offset) {
         if (m < 0) { shown = -1; return -1; }
         double k = dash(m * 3.6, offset);
         // sous 1 km/h la puce est trop imprécise : 0

@@ -85,6 +85,7 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
         level = P.level3d();
         apply();
         r.text = this;
+        r.before = new Runnable() { @Override public void run() { App.I.lanes(); } };
         beatH = beat();
         setEGLContextClientVersion(2);
         setEGLConfigChooser(new Chooser());

@@ -49,6 +49,7 @@ final class Render3D {
         RouteLine r = null;
         if (lat != null && lat.length > 1) { r = new RouteLine(); r.lat = lat; r.lon = lon; r.cum = cum; }
         route = r;
+        near = null;
         routeNew = true;
     }
 
@@ -100,6 +101,9 @@ final class Render3D {
     int drawn, tris;                        // mesures (mode test)
     volatile int loadedTiles;
 
+    /** À faire sur le fil de lecture avant la première case (lire le fichier des bandes). */
+    Runnable before;
+
     /** Ouvre le fichier du monde et démarre le fil de lecture. */
     void start(final File file) {
         stop = false;
@@ -118,6 +122,7 @@ final class Render3D {
     private void load(File file) {
         World3D w = null;
         try {
+            if (before != null) before.run();
             w = new World3D(file);
             synchronized (worldLock) { world = w; }
             while (!stop) {
@@ -732,34 +737,104 @@ final class Render3D {
     // ---------- Itinéraire : seulement les 2,5 km devant la voiture ----------
     private static final float RUNIT = 0.1f;
     private double rLat, rLon, rFrom, rTo;
+    private float[] rx, ry, rs;      // la ligne dessinée (m autour de rLat, rLon) et sa distance depuis son début
+    private int rAt;                 // morceau de la ligne où est la voiture
+    private double carS;             // distance de la voiture le long de la ligne dessinée
+
+    /** La ligne que suit vraiment la voiture, dans sa bande (près d'elle) ; plus loin, l'itinéraire de la carte. */
+    static final class Near { double[] lat, lon; }
+    private volatile Near near;
+    private volatile boolean nearNew;
+    private final Object slideLock = new Object();
+    private double slide;            // changement de bande : la ligne glisse d'une bande à l'autre (m, vers la droite)
+    private double slideMs;
+
+    /**
+     * Ligne suivie par la voiture (ou null : hors de l'itinéraire). De n'importe quel fil.
+     * @param jump changement de bande depuis la dernière fois (m, + = vers la droite)
+     */
+    void setNear(double[] lat, double[] lon, double jump) {
+        Near q = null;
+        if (lat != null && lat.length > 2) { q = new Near(); q.lat = lat; q.lon = lon; }
+        synchronized (slideLock) { if (Math.abs(jump) < 12) slide -= jump; }
+        near = q;
+        nearNew = true;
+    }
 
     private void routeMesh(View v) {
         RouteLine r = route;
         if (r == null || v.routeAlong < 0) { routeN = 0; if (r == null) routeNew = false; return; }
+        double sl;
+        synchronized (slideLock) {
+            double dt = Math.max(0, Math.min(0.1, (v.timeMs - slideMs) / 1000));
+            slideMs = v.timeMs;
+            slide *= Math.exp(-dt / 0.35);
+            if (Math.abs(slide) < 0.03) slide = 0;
+            sl = slide;
+        }
         double end = r.cum[r.cum.length - 1];
-        if (!routeNew && v.routeAlong >= rFrom && (v.routeAlong < rTo - 1000 || rTo >= end)
-                && Math.abs(v.lat - rLat) * World3D.KY < 2200) return;
-        routeNew = false;
+        boolean fresh = routeNew || nearNew || sl != 0 || lastSlide != 0;
+        if (!fresh && v.routeAlong >= rFrom && (v.routeAlong < rTo - 1000 || rTo >= end)
+                && Math.abs(v.lat - rLat) * World3D.KY < 2200) { follow(v); return; }
+        routeNew = nearNew = false;
+        lastSlide = sl;
         rLat = v.lat;
         rLon = v.lon;
         double kx = 111320.0 * Math.cos(Math.toRadians(v.lat));
+        Near q = near;
+        int n = 0, cap = Math.min(r.cum.length, 3000) + (q == null ? 0 : q.lat.length) + 2;
+        float[] x = new float[cap], y = new float[cap];
         int i0 = 0;
         while (i0 + 2 < r.cum.length && r.cum[i0 + 1] < v.routeAlong - 60) i0++;
-        int n = 0, cap = Math.min(r.cum.length - i0, 3000);
-        float[] x = new float[cap], y = new float[cap];
-        rFrom = r.cum[i0];
-        rTo = rFrom;
+        rFrom = rTo = r.cum[i0];
+        double off = 0;
+        if (q != null) {
+            for (int i = 0; i < q.lat.length; i++) {
+                float px = (float) ((q.lon[i] - rLon) * kx), py = (float) ((q.lat[i] - rLat) * World3D.KY);
+                if (n > 0 && Math.hypot(px - x[n - 1], py - y[n - 1]) < 0.4) continue;
+                x[n] = px;
+                y[n++] = py;
+            }
+            // où finit-elle sur l'itinéraire de la carte, et de combien est-elle décalée ?
+            double ex = x[n - 1], ey = y[n - 1], best = 30;
+            int at = -1;
+            for (int i = i0; i + 1 < r.cum.length && r.cum[i] < v.routeAlong + 900; i++) {
+                double ax = (r.lon[i] - rLon) * kx - ex, ay = (r.lat[i] - rLat) * World3D.KY - ey, bx = (r.lon[i + 1] - rLon) * kx - ex, by = (r.lat[i + 1] - rLat) * World3D.KY - ey;
+                double sx = bx - ax, sy = by - ay, l2 = sx * sx + sy * sy;
+                if (l2 < 1e-6) continue;
+                double t = Math.max(0, Math.min(1, -(ax * sx + ay * sy) / l2)), d = Math.hypot(ax + t * sx, ay + t * sy);
+                if (d < best) { best = d; at = i; off = -((ax + t * sx) * sy - (ay + t * sy) * sx) / Math.sqrt(l2); }
+            }
+            if (at < 0) { n = 0; off = 0; } else i0 = at + 1;
+        }
+        int nearN = n;
         for (int i = i0; i < r.cum.length && n < cap; i++) {
             float px = (float) ((r.lon[i] - rLon) * kx), py = (float) ((r.lat[i] - rLat) * World3D.KY);
             if (r.cum[i] > v.routeAlong + 2500 || Math.abs(px) > 3200 || Math.abs(py) > 3200) break;
             rTo = r.cum[i];
+            if (off != 0) { // même décalage que la bande où finit la ligne précédente
+                int a = Math.max(0, i - 1), b = Math.min(r.cum.length - 1, i + 1);
+                double dx = (r.lon[b] - r.lon[a]) * kx, dy = (r.lat[b] - r.lat[a]) * World3D.KY, l = Math.max(0.01, Math.hypot(dx, dy));
+                px += (float) (dy / l * off);
+                py -= (float) (dx / l * off);
+            }
             if (n > 0 && Math.hypot(px - x[n - 1], py - y[n - 1]) < 0.4) continue;
             x[n] = px;
             y[n] = py;
             n++;
         }
         routeN = 0;
+        rx = null;
         if (n < 2) return;
+        if (sl != 0) { // glisse vers la nouvelle bande
+            float[] gx = x.clone(), gy = y.clone();
+            for (int i = 0; i < n; i++) {
+                int a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
+                double dx = gx[b] - gx[a], dy = gy[b] - gy[a], l = Math.max(0.01, Math.hypot(dx, dy));
+                x[i] += (float) (dy / l * sl);
+                y[i] -= (float) (dx / l * sl);
+            }
+        }
         float[][] sm = World3D.smooth(x, y, n); // mêmes courbes que les routes
         x = sm[0];
         y = sm[1];
@@ -770,6 +845,30 @@ final class Render3D {
         put(routeV, ms.vb(), false);
         put(routeI, ms.ib(), true);
         routeN = ms.ni;
+        rx = x;
+        ry = y;
+        rs = new float[n];
+        for (int i = 1; i < n; i++) { double l = Math.hypot(x[i] - x[i - 1], y[i] - y[i - 1]); rs[i] = rs[i - 1] + (l < 0.02 ? 0 : (float) l); }
+        rAt = -1;
+        carS = 0;
+        follow(v);
+    }
+    private double lastSlide;
+
+    /** Où est la voiture le long de la ligne dessinée ? (la ligne commence à elle) */
+    private void follow(View v) {
+        if (rx == null) return;
+        double kx = 111320.0 * Math.cos(Math.toRadians(v.lat)), cx = (v.lon - rLon) * kx, cy = (v.lat - rLat) * World3D.KY, best = 40;
+        int from = Math.max(0, rAt - 2), at = rAt;
+        double lim = rs[from] + (rAt < 0 ? 500 : 60), s = carS;
+        for (int i = from; i + 1 < rx.length && rs[i] < lim; i++) {
+            double ax = rx[i] - cx, ay = ry[i] - cy, sx = rx[i + 1] - rx[i], sy = ry[i + 1] - ry[i], l2 = sx * sx + sy * sy;
+            if (l2 < 1e-6) continue;
+            double t = Math.max(0, Math.min(1, -(ax * sx + ay * sy) / l2)), d = Math.hypot(ax + t * sx, ay + t * sy);
+            if (d < best - 0.01) { best = d; at = i; s = rs[i] + t * (rs[i + 1] - rs[i]); }
+        }
+        rAt = at;
+        carS = s;
     }
 
     private void ribbon(View v, float alpha, float R) {
@@ -779,7 +878,7 @@ final class Render3D {
         GLES20.glUniform3f(pLine.u("uE"), (float) (-fx * camBack), (float) (-fy * camBack), (float) camHigh);
         GLES20.glUniform1f(pLine.u("uCut"), 1);
         GLES20.glUniform4f(pLine.u("uCol"), 0, 0, 0, 0);
-        GLES20.glUniform4f(pLine.u("uL"), 0, pixel(), alpha, (float) (v.routeAlong - rFrom));
+        GLES20.glUniform4f(pLine.u("uL"), 0, pixel(), alpha, (float) carS);
         double kx = 111320.0 * Math.cos(Math.toRadians(v.lat));
         GLES20.glUniform4f(pLine.u("uO"), (float) ((rLon - v.lon) * kx), (float) ((rLat - v.lat) * World3D.KY), RUNIT, 0);
         linePointers(routeV);

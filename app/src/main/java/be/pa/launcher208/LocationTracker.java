@@ -57,6 +57,8 @@ final class LocationTracker implements LocationListener {
     private long bearingAt;         // moment où le cap a été mis à jour
     volatile boolean simulating;    // trajet simulé en cours (tests) : le vrai GPS est ignoré
 
+    private float savedLag;
+    private boolean lagLoaded;
     private Location prev;
     private long stopSince;        // début de l'arrêt pendant un trajet (uptime)
     private long stopSinceWall;    // même moment, en heure réelle
@@ -73,6 +75,7 @@ final class LocationTracker implements LocationListener {
         this.trips = trips;
         this.lm = (LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
         if (P.hasPos()) { lat = P.lat(); lon = P.lon(); }
+        savedLag = P.f(P.LAG_MORE, (float) Trend.LAG_MORE);
     }
 
     boolean permitted() {
@@ -233,7 +236,7 @@ final class LocationTracker implements LocationListener {
     }
 
     /** Oublie la dernière bonne position (début d'un trajet simulé : la voiture « saute » au départ du parcours). */
-    void resetJumps() { jumpFilter.reset(); }
+    void resetJumps() { jumpFilter.reset(); App.I.trend.reset(); }
 
     private void handle(Location l) {
         long nowUp = SystemClock.uptimeMillis();
@@ -295,6 +298,13 @@ final class LocationTracker implements LocationListener {
             App.I.speedo.onFix(mono, kmh / 3.6);
             lastSpeedEpoch = l.getTime();
         }
+        Trend tr = App.I.trend;
+        tr.lagPos = P.lagPos();
+        if (!simulating && !lagLoaded) { lagLoaded = true; if (savedLag >= 0 && savedLag <= 2.4f) tr.lagMore = savedLag; }
+        boolean fine = kmh > 3 && nowUp - bearingAt < 2500;
+        tr.fix(mono, l.getLatitude(), l.getLongitude(), kmh / 3.6, doppler, l.hasAccuracy() ? l.getAccuracy() : -1);
+        tr.heading(mono, bearing, fine);
+        if (!simulating && tr.learned() > 20 && Math.abs(tr.lagMore - savedLag) > 0.05) { savedLag = (float) tr.lagMore; P.put(P.LAG_MORE, savedLag); }
         lat = l.getLatitude();
         lon = l.getLongitude();
         lastFixUptime = nowUp;

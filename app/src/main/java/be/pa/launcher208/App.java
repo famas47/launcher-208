@@ -37,7 +37,25 @@ public class App extends Application {
     final Data3D data3d = new Data3D();
     final Nav nav = new Nav();
     volatile float simSpeed = -1; // mode test : vitesse simulée (-1 = non)
-    final Speedo speedo = new Speedo(); // vitesse affichée, comme le compteur
+    final Speedo speedo = new Speedo(); // vitesse stable, comme le compteur
+    final Trend trend = new Trend();    // vitesse et cap « maintenant », malgré le retard du GPS
+
+    private Lanes lanes;
+    private boolean lanesTried;
+
+    /** Bandes de circulation (fichier livré avec l'appli), ou null s'il est illisible. Pas sur le fil de l'écran. */
+    synchronized Lanes lanes() {
+        if (!lanesTried) {
+            lanesTried = true;
+            try {
+                lanes = Lanes.read(getAssets().open("routes/bandes.bin"));
+                World3D.lanes = lanes;
+            } catch (Throwable t) {
+                CrashLog.soft("bandes de circulation", t);
+            }
+        }
+        return lanes;
+    }
 
     // Contact mis : allumage de l'autoradio (ou réveil après sa veille). SystemClock.elapsedRealtime().
     volatile long contactAt;
@@ -101,8 +119,11 @@ public class App extends Application {
     int speedShown() {
         float s = simSpeed;
         if (s >= 0) return (int) Math.round(Speedo.dash(s, P.speedOffset()));
-        speedo.react(P.speedReact());
-        return speedo.shown(System.nanoTime() / 1e6, P.speedOffset());
+        double now = System.nanoTime() / 1e6, calm = speedo.mps(now);
+        if (calm < 0 || !trend.ready()) return speedo.shown(calm, now, P.speedOffset());
+        // vitesse stable : la moyenne, bien calme ; accélération ou freinage : la vitesse prévue maintenant
+        double k = Math.max(0, Math.min(1, (Math.abs(trend.accel(now - 1500)) - 0.25) / 0.45));
+        return speedo.shown(trend.stopped() ? 0 : (1 - k) * calm + k * trend.at(now), now, P.speedOffset());
     }
 
     /** Enregistre un récepteur d'annonces, compatible avec toutes les versions d'Android. */

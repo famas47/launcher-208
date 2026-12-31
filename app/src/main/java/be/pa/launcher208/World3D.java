@@ -27,6 +27,9 @@ final class World3D implements Closeable {
     static final int V_BUILDING = 0, V_FOREST = 1, V_TREE = 2, V_POLE = 3;
     static final int L_PATH = 0, L_ROAD = 1, L_RAIL = 2, L_WATER = 3, L_MARK = 4, L_ROUTE = 5, L_TUNNEL = 6, L_MOTORWAY = 7;
 
+    /** Bandes de circulation exactes (Lanes), si elles sont connues : marquages et flèches au sol. */
+    static volatile Lanes lanes;
+
     private final RandomAccessFile f;
     private final int[] keys, pos, len;
     private final Inflater inf = new Inflater(true);
@@ -440,7 +443,10 @@ final class World3D implements Closeable {
 
     // ---------- Routes, voies, cours d'eau ----------
 
-    private static final class Road { int c, fl, lay, lanes, name; float hw, phase; float[] x, y; int n; }
+    private static final class Road {
+        Lanes.Way way;       // bandes connues (ou null)
+        boolean forward;     // points dans le même sens que dans le fichier des bandes
+        int c, fl, lay, lanes, name; float hw, phase; float[] x, y; int n; }
 
     private void lines(Tile t) {
         int nn = count();
@@ -467,6 +473,7 @@ final class World3D implements Closeable {
             r.y = new float[r.n];
             int x = 0, y = 0;
             for (int k = 0; k < r.n; k++) { x += zz(); y += zz(); r.x[k] = x / 10f; r.y[k] = y / 10f; }
+            if (r.c <= 5 && lanes != null && (r.fl & F_ROUND) == 0) lanesOf(t, r);
             if (r.c != C_PATH && r.c != C_STREAM && r.n > 2) { float[][] q = smooth(r.x, r.y, r.n); r.x = q[0]; r.y = q[1]; r.n = r.x.length; }
             if (r.name > 0 && r.name <= nn && r.c <= 5) label(t, r, names[r.name]);
         }
@@ -667,6 +674,93 @@ final class World3D implements Closeable {
     // ---------- Marquages au sol ----------
     private static final float DASH = 3f, PERIOD = 12f;
 
+    /** Cherche la route dans le fichier des bandes (au milieu de son plus long morceau droit). */
+    private static void lanesOf(Tile t, Road r) {
+        int b = 1;
+        double best = 0;
+        for (int i = 1; i < r.n; i++) {
+            double l = Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
+            if (l > best) { best = l; b = i; }
+        }
+        if (best < 1.5) return;
+        double x = (r.x[b] + r.x[b - 1]) / 2, y = (r.y[b] + r.y[b - 1]) / 2, dx = r.x[b] - r.x[b - 1], dy = r.y[b] - r.y[b - 1];
+        double lat = t.iy * DLAT + y / KY, lon = t.ix * DLON + x / kx(t.iy), h = Math.toDegrees(Math.atan2(dx, dy));
+        Lanes.Way w = lanes.way(lat, lon, h);
+        if (w == null || w.f + w.b == 0) return;
+        r.way = w;
+        // la route est-elle dessinée dans le même sens que dans le fichier des bandes ?
+        double c = 1e18;
+        for (int k = 0; k + 1 < w.la.length; k++) {
+            double ax = (w.lo[k] / 1e6 - lon) * kx(t.iy), ay = (w.la[k] / 1e6 - lat) * KY, bx = (w.lo[k + 1] / 1e6 - lon) * kx(t.iy), by = (w.la[k + 1] / 1e6 - lat) * KY;
+            double sx = bx - ax, sy = by - ay, l2 = sx * sx + sy * sy;
+            if (l2 < 0.01) continue;
+            double u = Math.max(0, Math.min(1, -(ax * sx + ay * sy) / l2)), d = Math.hypot(ax + u * sx, ay + u * sy);
+            if (d < c) { c = d; r.forward = sx * dx + sy * dy > 0; }
+        }
+        double off = r.forward ? w.off : -w.off;
+        r.hw = Math.max(r.hw, (float) ((w.f + w.b + w.m) * w.lw / 2 + 0.3));
+        if (Math.abs(off) > 0.4) { float[][] q = offset(r.x, r.y, r.n, (float) -off); r.x = q[0]; r.y = q[1]; } // chaussée à côté de la ligne
+    }
+
+    /** Marquages d'une route dont on connaît les bandes : séparations, ligne entre les deux sens, flèches. */
+    private static void laneMarks(Mesh m, Road r, float a, float b) {
+        Lanes.Way w = r.way;
+        int left = w.oneway ? 0 : r.forward ? w.b : w.f, right = w.oneway ? w.f : r.forward ? w.f : w.b, n = left + w.m + right;
+        float lw = (float) w.lw, half = n * lw / 2;
+        if (r.c <= 1) {
+            line(m, r, a, b, half, 0.11f, false);
+            line(m, r, a, b, -half, 0.11f, false);
+        }
+        for (int k = 1; k < n; k++) {
+            float off = half - k * lw; // + = à gauche
+            boolean mid = k == left && left > 0 && w.m == 0;
+            if (mid && n >= 3) {
+                line(m, r, a, b, off - 0.14f, 0.07f, false);
+                line(m, r, a, b, off + 0.14f, 0.07f, false);
+            } else line(m, r, a, b, off, 0.08f, true);
+        }
+        // flèches avant le carrefour, dans chaque sens
+        int[] tr = w.oneway || r.forward ? w.tf : w.tb, tl = w.oneway ? null : r.forward ? w.tb : w.tf;
+        if (w.oneway && !r.forward) return;
+        if (tr != null && tr.length == right && (r.fl & F_J1) != 0)
+            for (int i = 0; i < right; i++) for (float d = 9; d < Math.min(80, b - a); d += 32) arrow(m, r, b - d, half - (left + w.m + i + 0.5f) * lw, tr[i], 1);
+        if (tl != null && tl.length == left && (r.fl & F_J0) != 0)
+            for (int i = 0; i < left; i++) for (float d = 9; d < Math.min(80, b - a); d += 32) arrow(m, r, a + d, half - (left - i - 0.5f) * lw, tl[i], -1);
+    }
+
+    /** Une flèche au sol : t = Lanes.LEFT, THROUGH, RIGHT (combinables) ; way = 1 dans le sens de la route, -1 en face. */
+    private static void arrow(Mesh m, Road r, float at, float off, int t, int way) {
+        if ((t & 7) == 0 || m.nv > 58000) return;
+        float s = 0;
+        for (int i = 1; i < r.n; i++) {
+            float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], l = (float) Math.hypot(dx, dy);
+            if (l < 0.02f) continue;
+            if (s + l < at && i < r.n - 1) { s += l; continue; }
+            dx /= l;
+            dy /= l;
+            float x = r.x[i - 1] + dx * (at - s) - dy * off, y = r.y[i - 1] + dy * (at - s) + dx * off;
+            dx *= way;
+            dy *= way;
+            boolean up = (t & Lanes.THROUGH) != 0;
+            stroke(m, x, y, dx, dy, 0, -2.2f, 0, up ? 1.7f : 0.5f);
+            if (up) { stroke(m, x, y, dx, dy, 0, 2.1f, -0.55f, 0.9f); stroke(m, x, y, dx, dy, 0, 2.1f, 0.55f, 0.9f); }
+            for (int k = -1; k <= 1; k += 2) {
+                if ((t & (k < 0 ? Lanes.LEFT : Lanes.RIGHT)) == 0) continue;
+                float b = up ? -0.6f : 0.45f;
+                stroke(m, x, y, dx, dy, 0, b, k * 0.95f, b + 0.75f);
+                stroke(m, x, y, dx, dy, k * 1.15f, b + 0.9f, k * 0.15f, b + 1.0f);
+                stroke(m, x, y, dx, dy, k * 1.15f, b + 0.9f, k * 0.85f, b - 0.05f);
+            }
+            return;
+        }
+    }
+
+    /** Trait de (a, b) à (c, d) : a et c vers la droite, b et d vers l'avant, dans le sens (dx, dy). */
+    private static void stroke(Mesh m, float x, float y, float dx, float dy, float a, float b, float c, float d) {
+        float[] px = {x + dy * a + dx * b, x + dy * c + dx * d}, py = {y - dx * a + dy * b, y - dx * c + dy * d};
+        ribbon(m, px, py, 2, 0.13f, L_MARK, false, false, 0);
+    }
+
     private static void marks(Mesh m, Road r) {
         boolean ow = (r.fl & F_ONEWAY) != 0;
         int lanes = r.lanes;
@@ -676,6 +770,7 @@ final class World3D implements Closeable {
         float trim = r.hw + 5;
         float a = (r.fl & F_J0) != 0 ? trim : 0, b = len - ((r.fl & F_J1) != 0 ? trim : 0);
         if (b - a < 4) return;
+        if (r.way != null) { laneMarks(m, r, a, b); return; }
         float usable = r.c <= 1 ? r.hw - 0.9f : r.hw - 0.3f;
         if (r.c <= 1) { // bords continus des grandes routes
             line(m, r, a, b, usable, 0.11f, false);

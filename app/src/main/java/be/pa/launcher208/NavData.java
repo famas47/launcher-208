@@ -45,6 +45,12 @@ final class NavData extends FileDl {
         return router;
     }
 
+    /** Le réseau routier (pour suivre la voiture), ou null si les données ne sont pas téléchargées. */
+    synchronized NavGraph graph() {
+        if (graph == null && available(App.I)) open();
+        return graph;
+    }
+
     synchronized AddrIndex index() {
         if (index == null) open();
         return index;
