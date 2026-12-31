@@ -34,6 +34,7 @@ final class Nav {
     double nextM;
     /** Bandes à prendre au prochain carrefour, quand il est proche (null sinon). */
     Guide.Lane lanes;
+    static Guide.Lane testLanes;    // bandes imposées (tests)
     int reroutes;
     /** Limitation de vitesse de la route actuelle (km/h), 0 si inconnue. */
     volatile int limit;
@@ -130,7 +131,7 @@ final class Nav {
             if (x.at - along < Math.max(180, Math.min(600, v * 12))) w = x;
             break;
         }
-        lanes = w;
+        lanes = testLanes != null ? testLanes : w;
     }
 
     void stop() {

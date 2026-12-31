@@ -974,8 +974,12 @@ if os.path.exists(V3D):
             if n < 4 and time.time() - t0 > 10 + n * 12:
                 shot('52-3d-trajet-%s-%d' % ('nuit' if nuit else 'jour', n + 1), 0)
                 n += 1
+                if n == 1:
+                    hook(bandes=1)
                 if n == 2 and not nuit:
                     hook(soleil=2, soleil_az=300)
+                if n == 3 and nuit:
+                    hook(profonde=1)
                 if n == 3:
                     stats3d('en route')
             m = re.findall(r'(simu (?:fin|arrêté|remplacé).*)', adb('logcat -d -s Test208:I'))
@@ -990,7 +994,7 @@ if os.path.exists(V3D):
             time.sleep(2)
             adb('pull /sdcard/simu3d.mp4 "%s"' % os.path.join(OUT, 'simu-3d-reelle.mp4'), 120)
         hook(nav_arreter=1)
-        hook(vitesse=-1)
+        hook(vitesse=-1, bandes=0, profonde=0)
         time.sleep(1)
     hook(theme=1)
     hook(meteo=73, soleil=25, soleil_az=200)  # neige, cran par cran
