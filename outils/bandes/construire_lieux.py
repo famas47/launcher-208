@@ -8,10 +8,12 @@ Données © contributeurs OpenStreetMap, licence ODbL.
 
 Format (petit-boutiste) : « L208 », nombre de cases, puis (clé, position, longueur) ; chaque case est comprimée
 (deflate) : nombre d'objets, puis pour chacun sa sorte et :
- 1 parking : drapeaux (1 privé, 2 à étages, 4 souterrain), places (0 inconnu), nombre de points, points
+ 1 parking : drapeaux (1 privé, 2 à étages, 4 souterrain, 8 au bord d'une rue), places (0 inconnu), nombre de points, points
  2 place : angle (180° = 256), largeur et longueur (dm), centre
  3 le long d'une rue : côtés (1 gauche, 2 droite), sens (0 en long, 1 en épi, 2 en bataille), nombre de points, points
- 4 lieu : sorte (1 carburant, 2 recharge, 3 hôpital, 4 parking), drapeaux, places, nom, position
+ 4 lieu : sorte (1 carburant, 2 recharge, 3 hôpital, 4 parking, 5 église, 6 tour ou beffroi, 7 éolienne, 8 château d'eau,
+   9 monument), drapeaux, places (hauteur en m pour les sortes 5 à 8), nom, position
+ 5 bande de stationnement au bord d'une rue : angle, largeur (dm), longueur (dm), centre
 Positions : écart avec la précédente, en millionièmes de degré.
 """
 import collections
@@ -99,7 +101,7 @@ def poi(kind, fl, cap, name, la, lo):
 
 def flags(t):
     p = t.get('parking')
-    return (1 if private(t) else 0) | (2 if p == 'multi-storey' else 0) | (4 if p == 'underground' else 0)
+    return (1 if private(t) else 0) | (2 if p == 'multi-storey' else 0) | (4 if p == 'underground' else 0) | (8 if p in ('street_side', 'lane') else 0)
 
 
 def area(t, ring):
@@ -159,7 +161,21 @@ def area(t, ring):
     if a == 'parking':
         fl, cap = flags(t), integer(t.get('capacity'))
         big = g.area > 700 or cap >= 25
-        if not fl & 6 and g.area > 25:
+        q = g.minimum_rotated_rectangle
+        if fl & 8 and q.geom_type == 'Polygon' and g.area > 0.72 * q.area:
+            c4 = list(q.exterior.coords)
+            e0, e1 = math.dist(c4[0], c4[1]), math.dist(c4[1], c4[2])
+            i, l, w = (0, e0, e1) if e0 >= e1 else (1, e1, e0)
+            if 1.4 <= w <= 12 and 4 <= l <= 250:
+                e = Out()
+                e.u8(5)
+                e.u8(int(round((math.degrees(math.atan2(c4[i + 1][0] - c4[i][0], c4[i + 1][1] - c4[i][1])) % 180) * 256 / 180)) % 256)
+                e.u8(w * 10)
+                e.var(l * 10)
+                y, x = la0 + q.centroid.y / 110540, lo0 + q.centroid.x / kx
+                add(y, x, e.b, [(y, x)])
+                count['bande'] += 1
+        elif not fl & 6 and g.area > 25:
             s = g.simplify(0.35)
             if s.geom_type == 'Polygon':
                 p = list(s.exterior.coords)[:-1]
@@ -175,6 +191,61 @@ def area(t, ring):
             poi(4, fl, cap, t.get('name') or '', la, lo)
     elif a in ('fuel', 'charging_station', 'hospital'):
         place(t, la, lo)
+    elif a == 'place_of_worship':
+        if t.get('religion') == 'christian' and t.get('building') not in (None, 'no', 'chapel') and g.area > 170:
+            q = g.minimum_rotated_rectangle
+            if q.geom_type != 'Polygon':
+                return
+            # la tour est presque toujours à l'ouest : au bout du grand axe, un peu à l'intérieur
+            c4 = list(q.exterior.coords)
+            i = 0 if math.dist(c4[0], c4[1]) >= math.dist(c4[1], c4[2]) else 1
+            a0, a1 = [((c4[k][0] + c4[(k + 3) % 4 if i == 0 else (k + 1) % 4][0]) / 2, (c4[k][1] + c4[(k + 3) % 4 if i == 0 else (k + 1) % 4][1]) / 2) for k in ((0, 1) if i == 0 else (0, 2))]
+            if a0[0] > a1[0]:
+                a0, a1 = a1, a0
+            d = max(1, math.dist(a0, a1))
+            x, y = a0[0] + (a1[0] - a0[0]) * 4 / d, a0[1] + (a1[1] - a0[1]) * 4 / d
+            if not g.contains(shapely.Point(x, y)):
+                x, y = c.x, c.y
+            churches.append([la0 + y / 110540, lo0 + x / kx, integer(t.get('height')), t.get('name') or '', la, lo, g.area])
+    else:
+        landmark(t, la, lo)
+
+
+churches, towers = [], []
+
+
+def landmark(t, la, lo):
+    m = t.get('man_made')
+    if m == 'tower' and t.get('tower:type') in ('bell_tower', 'observation', 'defensive', 'watchtower', None) and t.get('ruins') != 'yes':
+        h = integer(t.get('height'))
+        if t.get('tower:type') is not None or h >= 15:
+            towers.append((la, lo, h, t.get('name') or ''))
+    elif m == 'water_tower':
+        poi(8, 0, integer(t.get('height')), '', la, lo)
+    elif t.get('generator:source') == 'wind' and t.get('generator:output:electricity') not in ('small_installation',):
+        poi(7, 0, integer(t.get('height:hub') or t.get('height')), '', la, lo)
+    elif (t.get('historic') in ('castle', 'monument') or t.get('tourism') == 'attraction') and t.get('name') and t.get('wikidata'):
+        poi(9, 0, 0, t.get('name'), la, lo)
+
+
+def spires():
+    """Églises et tours : une tour notée à part dans une église remplace celle qu'on place au jugé."""
+    used = set()
+    near = collections.defaultdict(list)
+    for i, w in enumerate(towers):
+        near[(round(w[0] * 500), round(w[1] * 300))].append(i)
+    for c in churches:
+        for a in (-1, 0, 1):
+            for b in (-1, 0, 1):
+                for i in near[(round(c[4] * 500) + a, round(c[5] * 300) + b)]:
+                    w = towers[i]
+                    if math.hypot((w[0] - c[4]) * 110540, (w[1] - c[5]) * 71000) < 12 + math.sqrt(c[6]):
+                        used.add(i)
+                        c[0], c[1], c[2] = w[0], w[1], w[2] or c[2]
+        poi(5, 0, c[2] or int(min(62, 24 + c[6] / 45)), c[3], c[0], c[1])
+    for i, w in enumerate(towers):
+        if i not in used:
+            poi(6, 0, w[2] or 25, w[3], w[0], w[1])
 
 
 def place(t, la, lo):
@@ -206,9 +277,10 @@ def street(t):
 
 def main():
     src, out = sys.argv[1], sys.argv[2]
-    want = ('parking', 'parking_space', 'fuel', 'charging_station', 'hospital', 'parking_entrance')
-    fp = osmium.FileProcessor(src).with_areas(osmium.filter.TagFilter(*[('amenity', w) for w in want]))
-    for o in fp.with_filter(osmium.filter.KeyFilter('amenity', 'highway')):
+    want = ('parking', 'parking_space', 'fuel', 'charging_station', 'hospital', 'place_of_worship')
+    marks = [('man_made', 'tower'), ('man_made', 'water_tower'), ('historic', 'castle'), ('historic', 'monument'), ('tourism', 'attraction')]
+    fp = osmium.FileProcessor(src).with_areas(osmium.filter.TagFilter(*([('amenity', w) for w in want] + marks)))
+    for o in fp.with_filter(osmium.filter.KeyFilter('amenity', 'highway', 'man_made', 'historic', 'tourism', 'generator:source')):
         t = o.tags
         a = t.get('amenity')
         if o.is_node():
@@ -219,8 +291,10 @@ def main():
                 poi(4, flags(t), integer(t.get('capacity')), t.get('name') or '', la, lo)
             elif a in ('fuel', 'charging_station', 'hospital'):
                 place(t, la, lo)
+            elif a is None:
+                landmark(t, la, lo)
         elif o.is_area():
-            if a not in want:
+            if a not in want and not any(t.get(k) == v for k, v in marks):
                 continue
             for r in o.outer_rings():
                 p = [(n.lat, n.lon) for n in r if n.location.valid()]
@@ -251,6 +325,7 @@ def main():
                 e.var(len(q))
                 add(y, x, e.b, q)
             count['rue'] += 1
+    spires()
     keys, blocks = sorted(cells), []
     for k in keys:
         e = Out()
