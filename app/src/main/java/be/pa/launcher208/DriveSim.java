@@ -102,6 +102,21 @@ final class DriveSim {
                 }
             }
             for (int i = 0; i <= cut && navRoute.cum[i] <= 2500; i++) pts.add(new double[]{navRoute.lat[i], navRoute.lon[i]});
+            NavGraph g = App.I.navData.graph();
+            if (ecart && pts.size() >= 2 && g != null && navRoute.edges != null) {
+                // tronçon juste avant le virage prévu, puis la sortie la plus droite (autorisée) qui n'est pas celle de l'itinéraire
+                int k = 0;
+                while (k + 1 < navRoute.edges.length && navRoute.edgeFirstPoint[k + 1] < cut) k++;
+                RoadMatch m = new RoadMatch(g);
+                int in = navRoute.edges[k], turn = k + 1 < navRoute.edges.length ? navRoute.edges[k + 1] : -1, node = m.endNode(in), best = -1;
+                double bestA = 130;
+                for (int i = g.firstOut.get(node); i < g.firstOut.get(node + 1); i++) {
+                    int o = g.out.get(i);
+                    double a = Math.abs(Glide.wrap(m.startHead(o) - m.endHead(in)));
+                    if (o != turn && o >> 1 != in >> 1 && a < bestA && !g.banned(node, in >> 1, o >> 1)) { bestA = a; best = o; }
+                }
+                if (best >= 0 && walk(pts, g, best, 700, false) > 100) return setRoute(pts) + " (itinéraire de la navigation, puis une autre rue)";
+            }
             if (ecart && pts.size() >= 2) {
                 MapFile mf = null;
                 try {
@@ -119,6 +134,17 @@ final class DriveSim {
                 return setRoute(pts) + " (itinéraire de la navigation, puis tout droit au lieu de tourner)";
             }
             if (pts.size() >= 2) return setRoute(pts) + " (itinéraire de la navigation)";
+        }
+        try {
+            NavGraph g = App.I.navData.graph();
+            Router.Snap a = g == null ? null : new Router(g).snap(lat, lon, 300, Double.NaN);
+            if (a != null) {
+                ArrayList<double[]> pts = new ArrayList<>();
+                double len = walk(pts, g, 2 * a.edge + (g.fwd(a.edge) ? 0 : 1), 1200, true);
+                if (len > 300) return setRoute(pts) + " (rues au hasard, sens uniques respectés)";
+            }
+        } catch (Throwable t) {
+            Log.i("Test208", "simu : parcours sans les données de navigation (" + t + ")");
         }
         MapFile mf = null;
         try {
@@ -140,6 +166,45 @@ final class DriveSim {
     }
 
     /** Continue le parcours sur les routes depuis r, le plus droit possible, sur environ maxLen mètres. */
+    /**
+     * Continue sur les vraies rues en respectant les sens uniques et les interdictions de tourner (données de navigation) :
+     * à chaque carrefour, une sortie au hasard, plus souvent la plus droite. L'appli ne sait pas où la voiture va tourner.
+     * @param s tronçon et sens où commence le parcours
+     * @param straight premier carrefour : la sortie la plus droite
+     */
+    private static double walk(ArrayList<double[]> pts, NavGraph g, int s, double maxLen, boolean straight) {
+        RoadMatch m = new RoadMatch(g);
+        Random r = new Random(11);
+        java.util.HashSet<Integer> used = new java.util.HashSet<>();
+        double len = 0;
+        while (s >= 0 && len < maxLen) {
+            used.add(s >> 1);
+            RoadMatch.Geo q = m.geo(s);
+            for (int i = 0; i < q.lat.length; i++) {
+                double[] p = {q.lat[i], q.lon[i]};
+                if (!pts.isEmpty()) {
+                    double[] o = pts.get(pts.size() - 1);
+                    double d = Math.hypot((p[1] - o[1]) * 111320.0 * Math.cos(Math.toRadians(p[0])), (p[0] - o[0]) * 110540.0);
+                    if (d < 0.3) continue;
+                    len += d;
+                }
+                pts.add(p);
+            }
+            int node = m.endNode(s), best = -1;
+            double bestN = -1;
+            for (int k = g.firstOut.get(node); k < g.firstOut.get(node + 1); k++) {
+                int o = g.out.get(k);
+                double a = Math.abs(Glide.wrap(m.startHead(o) - m.endHead(s)));
+                if (used.contains(o >> 1) || a > 125 || g.rank(o >> 1) >= 7 || g.banned(node, s >> 1, o >> 1)) continue;
+                double n = 2 - a / 125 + (straight ? 0 : 1.2 * r.nextDouble());
+                if (n > bestN) { bestN = n; best = o; }
+            }
+            straight = false;
+            s = best;
+        }
+        return len;
+    }
+
     private static double extend(ArrayList<double[]> pts, RoadSnap sn, RoadSnap.Result r, double maxLen) {
             double len = 0;
             for (int hop = 0; hop < 12 && len < maxLen; hop++) {
