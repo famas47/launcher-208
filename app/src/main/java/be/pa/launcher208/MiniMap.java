@@ -394,7 +394,11 @@ final class MiniMap {
         double[][] np = f[3] >= Glide.STOP_MPS ? App.I.nav.pathAhead(f[1], f[2], aheadM(f[3]), bOk ? f[4] : Double.NaN) : null;
         // nettement plus près d'une autre route que de l'itinéraire : la voiture a pris un autre
         // chemin, on la montre tout de suite sur la route où elle est vraiment
-        if (np != null && res != null && res.dist + 10 < App.I.nav.aheadD) np = null;
+        // (plus tôt si le cap du GPS dit aussi qu'on ne va pas dans le sens de l'itinéraire : virage pas pris)
+        if (np != null && res != null) {
+            double d = App.I.nav.aheadD;
+            if (res.dist + 10 < d || (d > 5 && res.dist + 3 < d && bOk && f[3] > 3 && Math.abs(Glide.wrap(startHeading(np) - f[4])) > 50)) np = null;
+        }
         if (np != null) {
             snapped++;
             glide.onFix(f[0], np[0][0], np[1][0], f[3], measured, f[4], bOk, np[0], np[1], true);
@@ -405,6 +409,17 @@ final class MiniMap {
         } else {
             glide.onFix(f[0], f[1], f[2], f[3], measured, f[4], bOk, null, null);
         }
+    }
+
+    /** Direction (°) du début d'une route (ses premiers mètres). */
+    static double startHeading(double[][] p) {
+        double kx = 111320.0 * Math.cos(Math.toRadians(p[0][0])), dx = 0, dy = 0;
+        for (int i = 1; i < p[0].length; i++) {
+            dx = (p[1][i] - p[1][0]) * kx;
+            dy = (p[0][i] - p[0][0]) * 110540.0;
+            if (dx * dx + dy * dy > 9) break;
+        }
+        return Math.toDegrees(Math.atan2(dx, dy));
     }
 
     private void startThread() {

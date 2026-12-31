@@ -230,13 +230,16 @@ final class DriveScreen extends Screen {
         pills.addView(mapStreet, U.lpm(U.WR, U.s(44), 10, 0, 0, 0));
         mapBox.addView(pills, U.flm(U.WR, U.s(44), Gravity.BOTTOM | Gravity.LEFT, 20, 0, 0, 20));
         LinearLayout btns = U.row(a);
+        btns.setClipChildren(false);
         btns.addView(bigPill(R.drawable.ic_search, "Aller à", "Chercher une destination", new Runnable() {
             @Override public void run() { a.openNav(); }
         }), U.lp(U.WR, U.s(60)));
         btns.addView(bigPill(R.drawable.ic_home, "Accueil", "Quitter le mode conduite", new Runnable() {
             @Override public void run() { a.leaveDriveByHand(); }
         }), U.lpm(U.WR, U.s(60), 12, 0, 0, 0));
-        mapBox.addView(btns, U.flm(U.WR, U.s(60), Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 20, 32));
+        btns.setClipToPadding(false);
+        U.pad(btns, 12, 12, 12, 12); // place pour l'ombre des boutons
+        mapBox.addView(btns, U.flm(U.WR, U.s(84), Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 8, 20));
         TextView osm = U.tv(a, "© OpenStreetMap · EUBUCCO", 11, fg2, 400);
         osm.setBackground(U.rr(n ? 0xB016181C : 0xB0FFFFFF, 6));
         U.pad(osm, 7, 2, 7, 2);

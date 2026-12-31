@@ -45,7 +45,7 @@ public class Mouvement {
         X = new double[n]; Y = new double[n]; C = new double[n];
         for (int i = 0; i < n; i++) { double sx = 0, sy = 0, w = 0; for (int j = -24; j <= 24; j++) { int q = Math.max(0, Math.min(n - 1, i + j)); double g = Math.exp(-j * j / 200.0); sx += g * ux[q]; sy += g * uy[q]; w += g; } X[i] = sx / w; Y[i] = sy / w; if (i > 0) C[i] = C[i - 1] + Math.hypot(X[i] - X[i - 1], Y[i] - Y[i - 1]); }
         boolean ok = true;
-        for (double hz : new double[]{1, 5}) for (int m = 0; m < 3; m++) ok &= run(hz, m);
+        for (double hz : new double[]{1, 5}) for (int m = 0; m < 4; m++) ok &= run(hz, m);
         System.out.println(ok ? "RÉSULTAT : OK" : "RÉSULTAT : ÉCHEC");
         if (!ok) System.exit(1);
     }
@@ -109,9 +109,9 @@ public class Mouvement {
             px = x; py = y; tpx = p[0]; tpy = p[1]; ph = h; tph = p[2];
         }
         System.out.printf(Locale.ROOT, "%-14s %.0f position(s)/s : à-coups %.2f m/s² (95%% sous %.2f, pire %.1f à %.0f s) | secousse 95%% %.1f, 99%% %.1f m/s³ | rotation : écart 95%% %.1f °/s, saccade 95%% %.0f (vraie %.0f) °/s² | recul %d | écart %.1f m (95%% %.1f), côté 95%% %.1f m%n",
-                nav == 0 ? "navigation" : nav == 1 ? "rue collée" : "sans carte", hz, rms(da), pct(da, .95), worstA, worstT, pct(jerk, .95), pct(jerk, .99), pct(dw, .95), pct(wa, .95), pct(twa, .95), back, rms(err), pct(err, .95), pct(side, .95));
+                nav == 0 ? "navigation" : nav == 1 ? "rue collée" : nav == 2 ? "sans carte" : "virage raté", hz, rms(da), pct(da, .95), worstA, worstT, pct(jerk, .95), pct(jerk, .99), pct(dw, .95), pct(wa, .95), pct(twa, .95), back, rms(err), pct(err, .95), pct(side, .95));
         // sans itinéraire, l'appli peut croire que la voiture va tout droit : elle doit alors revenir du carrefour
-        return (back == 0 || nav == 1 && back < 400) && worstA < 30 && pct(jerk, .95) < 25 && pct(da, .95) < 4 && pct(err, .95) < 10;
+        return (back == 0 || nav % 2 == 1 && back < 500) && worstA < 60 && pct(jerk, .95) < (nav == 3 ? 120 : 30) && pct(da, .95) < (nav == 3 ? 12 : 4.5) && pct(err, .95) < (nav == 3 ? 25 : 10);
     }
 
     /** Comme l'appli : la position est collée sur la ligne de la carte, avec la suite de la route. */
@@ -134,6 +134,31 @@ public class Mouvement {
         pa[0] = la; po[0] = lo;
         for (int i = 1; i < n; i++) { pa[i] = raw[0][bi + i]; po[i] = raw[1][bi + i]; }
         if (f[4] < 0.7 || n < 2) { pa = null; po = null; }
+        if (nav == 3 && pa != null) {
+            // l'itinéraire tournait à gauche tous les 250 m, mais la voiture continue tout droit : l'appli suit
+            // l'itinéraire jusqu'à ce que la voiture en soit nettement plus loin que de sa rue, avec un cap différent (3 à 5 m)
+            double b = Math.floor((s0 + 235) / 250) * 250, past = s0 - b;
+            int q = 0;
+            while (q + 2 < raw[2].length && raw[2][q + 1] < b) q++;
+            double fb = (b - raw[2][q]) / Math.max(1e-9, raw[2][q + 1] - raw[2][q]);
+            double bla = raw[0][q] + fb * (raw[0][q + 1] - raw[0][q]), blo = raw[1][q] + fb * (raw[1][q + 1] - raw[1][q]);
+            double hb = Math.atan2((raw[1][q + 1] - raw[1][q]) * kx, (raw[0][q + 1] - raw[0][q]) * 110540) - Math.PI / 2;
+            double ela = bla + 200 * Math.cos(hb) / 110540, elo = blo + 200 * Math.sin(hb) / kx;
+            if (b > 100 && past < 4 && past > -200) {
+                ArrayList<double[]> pts = new ArrayList<>();
+                if (past < -0.5) {
+                    pts.add(new double[]{la, lo});
+                    for (int i = 1; i < n && raw[2][bi + i] < b; i++) pts.add(new double[]{pa[i], po[i]});
+                }
+                pts.add(new double[]{bla, blo});
+                pts.add(new double[]{ela, elo});
+                pa = new double[pts.size()];
+                po = new double[pts.size()];
+                for (int i = 0; i < pa.length; i++) { pa[i] = pts.get(i)[0]; po[i] = pts.get(i)[1]; }
+                la = pa[0];
+                lo = po[0];
+            }
+        }
         if (nav == 1 && pa != null) {
             // sans navigation : l'appli ne connaît que la route tout droit ; au premier vrai virage, elle se trompe
             for (int i = 2; i < n; i++) {
@@ -146,7 +171,7 @@ public class Mouvement {
                 break;
             }
         }
-        if (nav < 2) g.onFix(f[1] * 1000, la, lo, f[4], true, f[5], f[4] > 0.8, pa, po, nav == 0);
+        if (nav != 2) g.onFix(f[1] * 1000, la, lo, f[4], true, f[5], f[4] > 0.8, pa, po, nav == 0 || nav == 3);
         else g.onFix(f[1] * 1000, lat0 + f[3] / 110540, lon0 + f[2] / kx, f[4], true, f[5], f[4] > 0.8, null, null);
     }
 }

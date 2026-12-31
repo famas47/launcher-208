@@ -15,7 +15,7 @@ package be.pa.launcher208;
  */
 final class Glide {
     /** Vitesse de rattrapage (1/s) : le long de la route (selon l'écart à rattraper), de côté, et pour le cap. */
-    static final double W_POS = 1.7, W_MIN = 1.0, W_SIDE = 1.8, W_HEAD = 3.0;
+    static final double W_POS = 2.0, W_MIN = 1.7, W_SIDE = 2.4, W_HEAD = 3.0;
     /** Au-delà de ce délai sans nouvelle position, la voiture s'arrête (route devant inconnue)… */
     static final double MAX_AGE = 2.0;
     /**
@@ -39,7 +39,9 @@ final class Glide {
     /** À l'arrêt, une position plus loin que ça (m) déplace quand même la voiture. */
     static final double HOLD_M = 12;
     /** Part de chaque nouvelle position GPS gardée (le reste vient de la prévision), pour une position par seconde. */
-    static final double ALPHA = 0.35, ALPHA_MEASURED = 0.15, ALPHA_SIDE = 0.5, BETA = 0.1, GAMMA = 0.5;
+    static final double ALPHA = 0.35, ALPHA_MEASURED = 0.18, ALPHA_SIDE = 0.5, BETA = 0.1, GAMMA = 0.5;
+    /** Au-delà de cet écart (m) entre la prévision et la mesure, la mesure compte de plus en plus. */
+    static final double GATE_M = 5;
     /** Accélération (m/s²) : la plus forte crue, la durée (s) pendant laquelle elle continue, le freinage d'arrêt. */
     static final double A_MAX = 3.5, A_AGE = 1.1, A_STOP = 2.2;
     /** Route adoucie : un point par mètre, moyenne sur ± 2 x SMOOTH m ; longueur gardée derrière la voiture. */
@@ -196,6 +198,8 @@ final class Glide {
         // 4. Position : un GPS se trompe de quelques mètres à chaque point. On garde une partie de la
         //    prévision (qui utilise la vitesse, bien plus régulière) : la voiture avance sans à-coups.
         double k = 1 - Math.pow(1 - (measured ? ALPHA_MEASURED : ALPHA), Math.min(2, Math.max(0, dtFix)));
+        // prévision nettement fausse (virage pas pris, GPS qui se corrige) : on croit davantage la mesure
+        k = Math.max(k, Math.min(0.8, (off - GATE_M) / 14));
         if (first && !init) {
             init = true;
             h = bearingOk ? norm(bearing) : 0;
@@ -257,8 +261,8 @@ final class Glide {
         }
         // rattrapage d'autant plus doux que l'écart est grand
         double gap = Math.abs(s - s0 - fv * Math.max(0, Math.min(MAX_AGE, (lastMs - fixMs) / 1000.0)));
-        w = Math.max(W_MIN, Math.min(W_POS, Math.sqrt(4 / Math.max(0.1, gap))));
-        wo = Math.max(W_MIN, Math.min(W_SIDE, Math.sqrt(4 / Math.max(0.1, Math.hypot(ox, oy)))));
+        w = Math.max(W_MIN, Math.min(W_POS, Math.sqrt(14 / Math.max(0.1, gap))));
+        wo = Math.max(W_MIN, Math.min(W_SIDE, Math.sqrt(14 / Math.max(0.1, Math.hypot(ox, oy)))));
         show();
     }
 
