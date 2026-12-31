@@ -942,7 +942,7 @@ if os.path.exists(V3D):
         v = re.search(r'vue3d=([^|]*)', l_[-1]) if l_ else None
         log('  %s : %s · %s' % (label, m.group(1).strip() if m else '?', v.group(1).strip() if v else '?'))
 
-    for nom, la, lo in (('mons', 50.4542, 3.9517), ('bruxelles', 50.8467, 4.3525), ('gand', 51.0536, 3.7253), ('anvers', 51.2177, 4.4003), ('liege', 50.6401, 5.5717), ('namur', 50.4669, 4.8675)):
+    for nom, la, lo in (('mons', 50.4542, 3.9517), ('bruxelles', 50.8467, 4.3525), ('gand', 51.0536, 3.7253), ('anvers', 51.2177, 4.4003), ('liege', 50.6401, 5.5717), ('namur', 50.4669, 4.8675), ('parking', 50.4489, 3.9140), ('rue-bordee', 50.4524, 3.9579)):
         adb('emu geo fix %.4f %.4f' % (lo, la))
         time.sleep(4)
         hook(vitesse=30)

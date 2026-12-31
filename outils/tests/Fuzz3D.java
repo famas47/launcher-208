@@ -52,14 +52,39 @@ public class Fuzz3D {
         System.out.println("marquages : 200 fichiers abîmés, " + refused + " refusés");
     }
 
+    /** Fichier des lieux abîmé : même chose. Puis des lieux absurdes posés dans de vraies cases. */
+    static void fuzzPlaces(byte[] good, World3D w, int[] keys) throws Exception {
+        Random r = new Random(5);
+        int refused = 0, tiles = 0;
+        Places real = World3D.places;
+        for (int k = 0; k < 200; k++) {
+            byte[] b = good.clone();
+            for (int z = 0; z < 1 + r.nextInt(3000); z++) b[k % 2 == 0 ? r.nextInt(b.length) : r.nextInt(400)] = (byte) r.nextInt(256);
+            if (k % 5 == 0) b = java.util.Arrays.copyOf(b, r.nextInt(b.length));
+            try {
+                World3D.places = Places.read(new java.io.ByteArrayInputStream(b));
+                for (int q = 0; q < 25; q++) {
+                    int key = keys[r.nextInt(keys.length)];
+                    long t = System.nanoTime();
+                    check(w.load(key), "lieux abîmés, case " + key);
+                    ok(System.nanoTime() - t < 3_000_000_000L, "lieux : trop long");
+                    tiles++;
+                }
+            } catch (IOException e) { refused++; }
+        }
+        World3D.places = real;
+        System.out.println("lieux : 200 fichiers abîmés, " + refused + " refusés, " + tiles + " cases dessinées avec");
+    }
+
     public static void main(String[] a) throws Exception {
         File f = new File(a[0]);
-        // bandes et marquages, comme dans l'appli (arguments 3 et 4)
+        // bandes et marquages, comme dans l'appli (arguments 3 à 5)
         if (a.length > 3) {
             World3D.lanes = Lanes.read(new java.io.FileInputStream(a[2]));
             World3D.marks = Marks.read(new java.io.FileInputStream(a[3]));
             fuzzMarks(Files.readAllBytes(new File(a[3]).toPath()));
         }
+        if (a.length > 4) World3D.places = Places.read(new java.io.FileInputStream(a[4]));
         World3D w = new World3D(f);
         java.lang.reflect.Field kf = World3D.class.getDeclaredField("keys");
         kf.setAccessible(true);
@@ -78,6 +103,7 @@ public class Fuzz3D {
         }
         System.out.printf(Locale.ROOT, "%d cases sur %d lues : %d bâtiments, %.2f ms par case (pire %.0f ms), %d Ko pour la puce en moyenne (pire %d Ko)%n",
                 n, keys.length, blds, (System.nanoTime() - t0) / 1e6 / n, worst / 1e6, bytes / 1024 / n, bmax / 1024);
+        if (a.length > 4) fuzzPlaces(Files.readAllBytes(new File(a[4]).toPath()), w, keys);
         w.close();
         // un petit fichier fait de quelques cases, abîmé de toutes les façons
         byte[] all = new byte[(int) Math.min(f.length(), 3_000_000)];

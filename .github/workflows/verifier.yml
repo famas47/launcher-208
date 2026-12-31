@@ -55,9 +55,10 @@ jobs:
           java -Dstdout.encoding=UTF-8 -cp /tmp/fuzz be.pa.launcher208.Mouvement outils/tests/trajet-mons.txt | tee -a solidite.txt
           if curl -fsSL --retry 3 -o belgique-3d.bin "https://github.com/${{ github.repository }}/releases/download/vue3d-donnees/belgique-3d.bin"; then
             javac -encoding UTF-8 -cp /tmp/fuzz -d /tmp/fuzz app/src/main/java/be/pa/launcher208/World3D.java app/src/main/java/be/pa/launcher208/Lanes.java \
-              app/src/main/java/be/pa/launcher208/Marks.java outils/tests/Fuzz3D.java
+              app/src/main/java/be/pa/launcher208/Marks.java app/src/main/java/be/pa/launcher208/Places.java outils/tests/Fuzz3D.java
             java -Xmx512m -Dstdout.encoding=UTF-8 -cp /tmp/fuzz be.pa.launcher208.Fuzz3D belgique-3d.bin 1000000 \
-              app/src/main/assets/routes/bandes.bin app/src/main/assets/routes/marquages.bin | tee -a solidite.txt
+              app/src/main/assets/routes/bandes.bin app/src/main/assets/routes/marquages.bin \
+              app/src/main/assets/routes/lieux.bin | tee -a solidite.txt
           fi
           if curl -fsSL --retry 3 -o belgique-routes.bin "https://github.com/${{ github.repository }}/releases/download/nav-donnees/belgique-routes.bin"; then
             J=app/src/main/java/be/pa/launcher208
