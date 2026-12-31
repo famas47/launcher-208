@@ -24,8 +24,9 @@ jobs:
             curl -fsSL --retry 4 --retry-all-errors --retry-delay 10 -o belgium.osm.pbf "$url" && break
           done
           python3 -u outils/bandes/construire_bandes.py belgium.osm.pbf bandes.bin
-          ls -l bandes.bin
+          python3 -u outils/bandes/construire_marquages.py belgium.osm.pbf marquages.bin
+          ls -l bandes.bin marquages.bin
       - name: Publier
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload vue3d-donnees bandes.bin --clobber
+        run: gh release upload vue3d-donnees bandes.bin marquages.bin --clobber
