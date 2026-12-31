@@ -445,6 +445,7 @@ final class World3D implements Closeable {
 
     private static final class Road {
         Lanes.Way way;       // bandes connues (ou null)
+        float cut0 = -1, cut1 = -1; // marquage arrêté à cette distance des bouts (0 : simple rue de côté), -1 = habituelle
         boolean forward;     // points dans le même sens que dans le fichier des bandes
         int c, fl, lay, lanes, name; float hw, phase; float[] x, y; int n; }
 
@@ -473,10 +474,11 @@ final class World3D implements Closeable {
             r.y = new float[r.n];
             int x = 0, y = 0;
             for (int k = 0; k < r.n; k++) { x += zz(); y += zz(); r.x[k] = x / 10f; r.y[k] = y / 10f; }
-            if (r.c <= 5 && lanes != null && (r.fl & F_ROUND) == 0) lanesOf(t, r);
             if (r.c != C_PATH && r.c != C_STREAM && r.n > 2) { float[][] q = smooth(r.x, r.y, r.n); r.x = q[0]; r.y = q[1]; r.n = r.x.length; }
             if (r.name > 0 && r.name <= nn && r.c <= 5) label(t, r, names[r.name]);
         }
+        if (lanes != null) crossings(rs);
+        for (Road r : rs) if (r.c <= 5 && lanes != null && (r.fl & F_ROUND) == 0) lanesOf(t, r);
         Mesh m = new Mesh(16), k = new Mesh(16);
         for (int pass = 0; pass < 4; pass++) {
             for (Road r : rs) if (pass(r) == pass && m.nv < 52000) {
@@ -674,6 +676,54 @@ final class World3D implements Closeable {
     // ---------- Marquages au sol ----------
     private static final float DASH = 3f, PERIOD = 12f;
 
+    /** Où s'arrête le marquage ? Seulement aux vrais carrefours : devant une petite rue de côté, il continue. */
+    private static void crossings(Road[] rs) {
+        java.util.HashMap<Long, java.util.ArrayList<Integer>> ends = new java.util.HashMap<>();
+        for (int i = 0; i < rs.length; i++) {
+            Road r = rs[i];
+            if (r.c > 6) continue;
+            if ((r.fl & F_J0) != 0) end(ends, r.x[0], r.y[0], 2 * i);
+            if ((r.fl & F_J1) != 0) end(ends, r.x[r.n - 1], r.y[r.n - 1], 2 * i + 1);
+        }
+        for (java.util.ArrayList<Integer> l : ends.values()) {
+            for (int a : l) {
+                Road r = rs[a >> 1];
+                if (r.c > 4) continue;
+                float hw = 0;
+                int same = -1;
+                double best = -0.8; // la suite de la route : en face, à 35° près
+                for (int b : l) if (b != a && rs[b >> 1].c <= r.c + 1) { double c = turn(r, a & 1, rs[b >> 1], b & 1); if (c < best) { best = c; same = b; } }
+                if (same < 0) continue;
+                for (int b : l) {
+                    Road q = rs[b >> 1];
+                    if (b != a && b != same && q.c <= Math.max(4, Math.min(5, r.c + 1))) hw = Math.max(hw, q.hw + 3);
+                }
+                if ((a & 1) == 0) r.cut0 = hw; else r.cut1 = hw;
+            }
+        }
+    }
+
+    private static void end(java.util.HashMap<Long, java.util.ArrayList<Integer>> m, float x, float y, int id) {
+        long k = (long) Math.round(x * 10) << 32 ^ (Math.round(y * 10) & 0xffffffffL);
+        java.util.ArrayList<Integer> l = m.get(k);
+        if (l == null) m.put(k, l = new java.util.ArrayList<>());
+        l.add(id);
+    }
+
+    /** Cosinus entre deux routes qui partent du même carrefour (-1 : l'une continue l'autre). */
+    private static double turn(Road a, int ea, Road b, int eb) {
+        double[] u = away(a, ea), v = away(b, eb);
+        return u[0] * v[0] + u[1] * v[1];
+    }
+
+    private static double[] away(Road r, int e) {
+        int o = e == 0 ? 0 : r.n - 1, i = o, st = e == 0 ? 1 : -1;
+        double dx = 0, dy = 0;
+        while ((i += st) >= 0 && i < r.n) { dx = r.x[i] - r.x[o]; dy = r.y[i] - r.y[o]; if (Math.hypot(dx, dy) > 6) break; }
+        double l = Math.max(0.01, Math.hypot(dx, dy));
+        return new double[]{dx / l, dy / l};
+    }
+
     /** Cherche la route dans le fichier des bandes (au milieu de son plus long morceau droit). */
     private static void lanesOf(Tile t, Road r) {
         int b = 1;
@@ -722,6 +772,7 @@ final class World3D implements Closeable {
         // flèches avant le carrefour, dans chaque sens
         int[] tr = w.oneway || r.forward ? w.tf : w.tb, tl = w.oneway ? null : r.forward ? w.tb : w.tf;
         if (w.oneway && !r.forward) return;
+        if (b - a < 14) return;
         if (tr != null && tr.length == right && (r.fl & F_J1) != 0)
             for (int i = 0; i < right; i++) for (float d = 9; d < Math.min(80, b - a); d += 32) arrow(m, r, b - d, half - (left + w.m + i + 0.5f) * lw, tr[i], 1);
         if (tl != null && tl.length == left && (r.fl & F_J0) != 0)
@@ -743,16 +794,25 @@ final class World3D implements Closeable {
             dy *= way;
             boolean up = (t & Lanes.THROUGH) != 0;
             stroke(m, x, y, dx, dy, 0, -2.2f, 0, up ? 1.7f : 0.5f);
-            if (up) { stroke(m, x, y, dx, dy, 0, 2.1f, -0.55f, 0.9f); stroke(m, x, y, dx, dy, 0, 2.1f, 0.55f, 0.9f); }
+            if (up) tip(m, x + dx * 1.3f, y + dy * 1.3f, dx, dy);
             for (int k = -1; k <= 1; k += 2) {
                 if ((t & (k < 0 ? Lanes.LEFT : Lanes.RIGHT)) == 0) continue;
                 float b = up ? -0.6f : 0.45f;
                 stroke(m, x, y, dx, dy, 0, b, k * 0.95f, b + 0.75f);
-                stroke(m, x, y, dx, dy, k * 1.15f, b + 0.9f, k * 0.15f, b + 1.0f);
-                stroke(m, x, y, dx, dy, k * 1.15f, b + 0.9f, k * 0.85f, b - 0.05f);
+                float ux = (dy * k * 0.95f + dx * 0.75f) / 1.21f, uy = (-dx * k * 0.95f + dy * 0.75f) / 1.21f; // sens de la branche
+                tip(m, x + dy * k * 0.8f + dx * (b + 0.63f), y - dx * k * 0.8f + dy * (b + 0.63f), ux, uy);
             }
             return;
         }
+    }
+
+    /** Pointe de flèche pleine : 1,1 m de long, 0,9 m de large. */
+    private static void tip(Mesh m, float x, float y, float dx, float dy) {
+        int a = m.nv;
+        lv(m, x, y, -dy, dx, 0.46f, 1, L_MARK, 0, UNIT);
+        lv(m, x, y, dy, -dx, 0.46f, -1, L_MARK, 0, UNIT);
+        lv(m, x + dx * 1.1f, y + dy * 1.1f, 0, 0, 0.46f, 0, L_MARK, 0, UNIT);
+        m.tri(a + 1, a + 2, a);
     }
 
     /** Trait de (a, b) à (c, d) : a et c vers la droite, b et d vers l'avant, dans le sens (dx, dy). */
@@ -768,8 +828,8 @@ final class World3D implements Closeable {
         float len = 0;
         for (int i = 1; i < r.n; i++) len += Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
         float trim = r.hw + 5;
-        float a = (r.fl & F_J0) != 0 ? trim : 0, b = len - ((r.fl & F_J1) != 0 ? trim : 0);
-        if (b - a < 4) return;
+        float a = (r.fl & F_J0) == 0 ? 0 : r.cut0 >= 0 ? r.cut0 : trim, b = len - ((r.fl & F_J1) == 0 ? 0 : r.cut1 >= 0 ? r.cut1 : trim);
+        if (b - a < 2) return;
         if (r.way != null) { laneMarks(m, r, a, b); return; }
         float usable = r.c <= 1 ? r.hw - 0.9f : r.hw - 0.3f;
         if (r.c <= 1) { // bords continus des grandes routes

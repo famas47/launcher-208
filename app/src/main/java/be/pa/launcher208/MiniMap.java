@@ -301,8 +301,8 @@ final class MiniMap {
                 cut3d.cut(v.lat, v.lon, v.head, nav.segment());
                 v.routeAlong = cut3d.cutAlong();
                 // distance recalculée à chaque image : la caméra se rapproche du carrefour sans à-coups
-                Guide.Step st = nav.next;
-                if (st != null && !nav.arrived) v.turnM = Math.max(0, st.at - v.routeAlong);
+                Guide.Step step = nav.next;
+                if (step != null && !nav.arrived) v.turnM = Math.max(0, step.at - v.routeAlong);
             }
             if (!busy) lastMs = 0;
             return busy;

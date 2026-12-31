@@ -54,8 +54,15 @@ jobs:
           javac -encoding UTF-8 -cp /tmp/fuzz -d /tmp/fuzz outils/tests/Mouvement.java
           java -Dstdout.encoding=UTF-8 -cp /tmp/fuzz be.pa.launcher208.Mouvement outils/tests/trajet-mons.txt | tee -a solidite.txt
           if curl -fsSL --retry 3 -o belgique-3d.bin "https://github.com/${{ github.repository }}/releases/download/vue3d-donnees/belgique-3d.bin"; then
-            javac -encoding UTF-8 -d /tmp/fuzz app/src/main/java/be/pa/launcher208/World3D.java outils/tests/Fuzz3D.java
+            javac -encoding UTF-8 -cp /tmp/fuzz -d /tmp/fuzz app/src/main/java/be/pa/launcher208/World3D.java app/src/main/java/be/pa/launcher208/Lanes.java outils/tests/Fuzz3D.java
             java -Xmx512m -Dstdout.encoding=UTF-8 -cp /tmp/fuzz be.pa.launcher208.Fuzz3D belgique-3d.bin | tee -a solidite.txt
+          fi
+          if curl -fsSL --retry 3 -o belgique-routes.bin "https://github.com/${{ github.repository }}/releases/download/nav-donnees/belgique-routes.bin"; then
+            J=app/src/main/java/be/pa/launcher208
+            javac -encoding UTF-8 -d /tmp/suivi $J/Speedo.java $J/Glide.java $J/NavGraph.java $J/Router.java $J/Guide.java $J/Lanes.java $J/RoadMatch.java \
+              $J/LaneFilter.java $J/Tracker.java $J/Trend.java outils/tests/Precision.java outils/tests/FuzzSuivi.java
+            java -Dstdout.encoding=UTF-8 -cp /tmp/suivi be.pa.launcher208.FuzzSuivi belgique-routes.bin app/src/main/assets/routes/bandes.bin | tee -a solidite.txt
+            java -Dstdout.encoding=UTF-8 -cp /tmp/suivi be.pa.launcher208.Precision belgique-routes.bin app/src/main/assets/routes/bandes.bin 20 0.9 2.1 | tee precision.txt
           fi
 
       - name: Garder le rapport
@@ -67,6 +74,7 @@ jobs:
             lint-resume.txt
             vitesse-banc.txt
             solidite.txt
+            precision.txt
             app/build/reports/lint-results-debug.*
 
   emulateur:

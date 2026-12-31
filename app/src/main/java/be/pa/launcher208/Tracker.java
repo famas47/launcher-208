@@ -31,6 +31,7 @@ final class Tracker {
     }
 
     static final double BEHIND = 70;
+    private static final int ROUND = 2;
     final RoadMatch match;
     final LaneFilter lane = new LaneFilter();
     private final Lanes lanes;
@@ -82,6 +83,10 @@ final class Tracker {
      * @return null si la voiture n'est sur aucune route connue
      */
     Out fix(double ms, double lat, double lon, double mps, double heading, double acc, double ahead) {
+        if (!ok(ms) || !ok(lat) || !ok(lon) || Math.abs(lat) > 85 || Math.abs(lon) > 180) return null;
+        mps = ok(mps) ? Math.max(0, Math.min(90, mps)) : 0;
+        if (!ok(heading)) heading = Double.NaN;
+        if (!ok(acc)) acc = -1;
         double dt = Double.isNaN(lastMs) ? 1 : (ms - lastMs) / 1000.0;
         if (dt > 25) lane.forget();
         // erreur habituelle du GPS : retirée seulement si elle est bien connue
@@ -147,6 +152,8 @@ final class Tracker {
         line(o, h, onR, Math.max(60, ahead));
         return o;
     }
+
+    private static boolean ok(double x) { return !Double.isNaN(x) && !Double.isInfinite(x); }
 
     // ---------- La ligne suivie ----------
 
@@ -243,39 +250,69 @@ final class Tracker {
     private static void shift(Out o, Pts p, double at, double end, double la0, double lo0, double kx, double ky) {
         double from = Math.max(0, at - BEHIND);
         ArrayList<double[]> r = new ArrayList<>();
-        double cum = 0, start = 0, px = 0, py = 0;
+        double px = 0, py = 0;
+        int car = 0;
         boolean placed = false;
         double[] a = new double[3], b = new double[3], c = new double[3];
-        for (double d = from; ; ) {
+        double d = from;
+        for (int guard = 0; guard < 1500; guard++) {
             sample(p, d, c);
             sample(p, d - 4, a);
             sample(p, d + 4, b);
             double dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
             if (l < 0.5) { sample(p, d - 1, a); dx = b[0] - a[0]; dy = b[1] - a[1]; l = Math.max(0.01, Math.hypot(dx, dy)); }
-            // passage d'une largeur à l'autre en douceur (sur 24 m)
+            // passage d'une largeur à l'autre en douceur : sur 42 m en ligne droite, sur 24 m près d'un virage
+            int w = 4;
+            while (w < 7 && straight(p, d + 3 * w, dx / l, dy / l, a, b) && straight(p, d - 3 * w - 3, dx / l, dy / l, a, b)) w++;
             double off = 0;
-            for (int i = -4; i <= 4; i++) { sample(p, d + i * 3, a); off += a[2] / 9; }
+            for (int i = -w; i <= w; i++) { sample(p, d + i * 3, a); off += a[2] / (2 * w + 1); }
             double x = c[0] + dy / l * off, y = c[1] - dx / l * off;
             boolean fwd = r.isEmpty() || (x - px) * dx + (y - py) * dy > 0; // jamais de repli à l'intérieur d'un virage
             if (fwd) {
-                if (!r.isEmpty()) cum += Math.hypot(x - px, y - py);
-                r.add(new double[]{la0 + y / ky, lo0 + x / kx});
+                r.add(new double[]{x, y});
                 px = x;
                 py = y;
             }
-            if (!placed && d >= at - 1e-6) { placed = true; start = cum; o.lat = la0 + y / ky; o.lon = lo0 + x / kx; }
+            if (!placed && d >= at - 1e-6) { placed = true; car = r.size() - 1; }
             if (d >= end) break;
             double step = d < at + 150 ? 3 : 8, n = d + step;
             if (d < at - 1e-6 && n > at) n = at;
             d = Math.min(end, n);
         }
-        o.start = start;
-        o.pathLat = new double[r.size()];
-        o.pathLon = new double[r.size()];
-        for (int i = 0; i < r.size(); i++) { o.pathLat[i] = r.get(i)[0]; o.pathLon[i] = r.get(i)[1]; }
+        // petits angles de la carte arrondis : une voiture tourne en courbe
+        int n = r.size();
+        double[][] q = r.toArray(new double[0][]);
+        for (int k = 0; k < ROUND; k++) {
+            double ax = q[0][0], ay = q[0][1];
+            for (int i = 1; i + 1 < n; i++) {
+                double bx = q[i][0], by = q[i][1];
+                q[i][0] = (ax + 2 * bx + q[i + 1][0]) / 4;
+                q[i][1] = (ay + 2 * by + q[i + 1][1]) / 4;
+                ax = bx;
+                ay = by;
+            }
+        }
+        o.start = 0;
+        o.pathLat = new double[n];
+        o.pathLon = new double[n];
+        for (int i = 0; i < n; i++) {
+            o.pathLat[i] = la0 + q[i][1] / ky;
+            o.pathLon[i] = lo0 + q[i][0] / kx;
+            if (i > 0 && i <= car) o.start += Math.hypot(q[i][0] - q[i - 1][0], q[i][1] - q[i - 1][1]);
+        }
+        o.lat = o.pathLat[car];
+        o.lon = o.pathLon[car];
     }
 
     /** Point à la distance d : x, y, décalage de la bande. */
+    /** Les 3 m après d vont-ils dans la direction (ux, uy), à 35° près ? */
+    private static boolean straight(Pts p, double d, double ux, double uy, double[] a, double[] b) {
+        sample(p, d, a);
+        sample(p, d + 3, b);
+        double dx = b[0] - a[0], dy = b[1] - a[1];
+        return dx * ux + dy * uy > 0.82 * Math.hypot(dx, dy);
+    }
+
     private static void sample(Pts p, double d, double[] out) {
         int hi = p.n - 1, lo = 0;
         if (hi == 0) { out[0] = p.x[0]; out[1] = p.y[0]; out[2] = p.off[0]; return; }

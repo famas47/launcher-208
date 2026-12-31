@@ -29,6 +29,7 @@ final class Trend {
         ka = kv = rate = 0;
         stopped = false;
         ln = 0;
+        pend.clear();
     }
 
     /**
@@ -36,7 +37,8 @@ final class Trend {
      * @param measured vrai si la vitesse vient de la puce ; faux si elle a été calculée à partir des positions
      */
     synchronized void fix(double ms, double lat, double lon, double mps, boolean measured, double acc) {
-        if (Double.isNaN(ms) || Double.isNaN(mps) || Double.isNaN(lat) || Double.isNaN(lon)) return;
+        if (bad(ms) || bad(mps) || bad(lat) || bad(lon) || Math.abs(lat) > 85 || Math.abs(lon) > 180) return;
+        mps = Math.max(0, Math.min(90, mps));
         if (!Double.isNaN(pMs) && (ms < pMs || ms - pMs > 6000)) { double a = lagPos, b = lagMore; reset(); lagPos = a; lagMore = b; }
         stopped = mps < 0.3;
         if (measured) {
@@ -60,6 +62,8 @@ final class Trend {
         }
         solve();
     }
+
+    private static boolean bad(double x) { return Double.isNaN(x) || Double.isInfinite(x); }
 
     private void insert(double ms, double x, double s) {
         if (n == CAP) { System.arraycopy(t, 8, t, 0, n - 8); System.arraycopy(v, 8, v, 0, n - 8); System.arraycopy(sd, 8, sd, 0, n - 8); n -= 8; }
@@ -106,7 +110,7 @@ final class Trend {
     synchronized boolean ready() { return !Double.isNaN(kt); }
 
     /** Accélération attendue au moment ms (m/s²). */
-    synchronized double accel(double ms) { return stopped && ka <= 0 ? 0 : ka * Math.exp(-Math.max(0, ms - kt) / 1000 / TAU); }
+    synchronized double accel(double ms) { return Double.isNaN(kt) || stopped && ka <= 0 ? 0 : ka * Math.exp(-Math.max(0, ms - kt) / 1000 / TAU); }
 
     /** Vitesse estimée au moment ms (m/s). */
     synchronized double at(double ms) {
@@ -126,7 +130,7 @@ final class Trend {
     synchronized void heading(double ms, double deg, boolean ok) {
         ms -= (lagPos + lagMore) * 1000;
         double dt = (ms - ht) / 1000.0;
-        if (!ok || Double.isNaN(deg)) { ht = Double.NaN; rate = 0; return; }
+        if (!ok || bad(deg) || bad(ms)) { ht = Double.NaN; rate = 0; return; }
         rate = dt > 0.05 && dt < 2.2 ? Math.max(-45, Math.min(45, Glide.wrap(deg - h) / dt)) : 0;
         h = deg;
         ht = ms;
