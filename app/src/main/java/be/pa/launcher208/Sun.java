@@ -32,6 +32,17 @@ final class Sun {
         return new double[]{norm360(az), el};
     }
 
+    /** Lune : direction et hauteur (°, à un degré près), part éclairée (0 à 1). */
+    static double[] moon(long utcMs, double lat, double lon) {
+        double d = utcMs / 86400000.0 - 10957.5, m = 134.963 + 13.064993 * d, l = 218.316 + 13.176396 * d + 6.289 * sin(m), b = 5.128 * sin(93.272 + 13.229350 * d), e = 23.439;
+        double ra = Math.toDegrees(Math.atan2(sin(l) * cos(e) - tan(b) * sin(e), cos(l))), dec = Math.toDegrees(Math.asin(sin(b) * cos(e) + cos(b) * sin(e) * sin(l)));
+        double ha = norm360((18.697374558 + 24.06570982441908 * d) % 24 * 15 + lon - ra);
+        double el = Math.toDegrees(Math.asin(sin(lat) * sin(dec) + cos(lat) * cos(dec) * cos(ha)));
+        double az = Math.toDegrees(Math.atan2(-sin(ha), tan(dec) * cos(lat) - sin(lat) * cos(ha)));
+        double sun = 280.459 + 0.98564736 * d + 1.915 * sin(357.529 + 0.98560028 * d);
+        return new double[]{norm360(az), el, (1 - cos(b) * cos(l - sun)) / 2};
+    }
+
     static boolean isNight(long now, double lat, double lon) {
         int[] rs = riseSet(now, lat, lon);
         int m = Fmt.minuteOfDay(now);

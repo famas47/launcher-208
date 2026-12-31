@@ -325,6 +325,14 @@ final class MiniMap {
                 v.sunAz = s[0];
                 v.sunEl = s[1];
             } else v.sunAz = v.sunEl = Double.NaN;
+            if (testMonth >= 0) v.month = testMonth;
+            else v.month = t > 0 ? Fmt.cal(t).get(java.util.Calendar.MONTH) : -1;
+            if (t > 0) {
+                double[] m = Sun.moon(t, v.lat, v.lon);
+                v.moonAz = m[0];
+                v.moonEl = m[1];
+                v.moonLit = m[2];
+            } else v.moonAz = Double.NaN;
             Weather w = App.I.weather;
             int c = testWeather >= 0 ? testWeather : w.has() && w.fresh() ? w.code() : -1;
             v.rain = c >= 51 && c <= 57 ? 0.45f : c == 61 || c == 80 || c == 66 ? 0.6f : c == 63 || c == 81 || c == 67 ? 0.8f : c == 65 || c == 82 || c >= 95 ? 1 : 0;
@@ -338,7 +346,7 @@ final class MiniMap {
 
     /** Ciel imposé (tests) : soleil {direction, hauteur}, code météo. */
     static volatile double[] testSun;
-    static volatile int testWeather = -1;
+    static volatile int testWeather = -1, testMonth = -1;
 
     void setHeadingListener(HeadingListener l) { headingListener = l; }
 

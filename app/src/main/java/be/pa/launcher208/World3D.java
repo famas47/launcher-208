@@ -24,7 +24,7 @@ final class World3D implements Closeable {
     static final int C_PATH = 7, C_RAIL = 8, C_TRAM = 9, C_STREAM = 10;
     static final int F_ONEWAY = 1, F_BRIDGE = 2, F_TUNNEL = 4, F_J0 = 8, F_J1 = 16, F_ROUND = 32;
     // couleurs des volumes et des zones (numéro dans la palette de Render3D)
-    static final int V_BUILDING = 0, V_FOREST = 1, V_TREE = 2, V_POLE = 3, V_ROOF = 4;
+    static final int V_BUILDING = 0, V_FOREST = 1, V_TREE = 2, V_POLE = 3, V_ROOF = 4, V_LAMP = 5, V_RED = 6, V_PINE = 7;
     static final int L_PATH = 0, L_ROAD = 1, L_RAIL = 2, L_WATER = 3, L_MARK = 4, L_ROUTE = 5, L_TUNNEL = 6, L_MOTORWAY = 7;
 
     /** Bandes de circulation exactes (Lanes), si elles sont connues : marquages et flèches au sol. */
@@ -83,6 +83,11 @@ final class World3D implements Closeable {
         /** Fin (dans les numéros) de : eau et chemins, routes au sol, voies ferrées, routes et voies sur pont. */
         final int[] lineEnd = new int[4];
         ByteBuffer markV, markI;
+        /** Lumière des lampadaires au sol (la nuit) : disques doux. */
+        ByteBuffer glowV, glowI; int glowN;
+        /** Rues de ville (dans les numéros des routes au sol) : bordées de trottoirs. */
+        int walkFrom, walkTo;
+        boolean town;
         final int[] markEnd = new int[2]; // au sol, puis sur pont
         final ArrayList<ByteBuffer> volV = new ArrayList<>(), volI = new ArrayList<>();
         int volFar;      // dans le premier tampon : fin des gros bâtiments (les seuls dessinés au loin)
@@ -145,6 +150,9 @@ final class World3D implements Closeable {
         cur = null;
         areas(t);
         lines(t);
+        t.groundV = grass.vb();
+        t.groundI = grass.ib();
+        t.groundN = grass.ni;
         volumes(t);
         if (p > end) throw new IOException("case abîmée");
         for (Mesh m : vols) {
@@ -197,7 +205,7 @@ final class World3D implements Closeable {
     // ---------- Zones : eau, prés, parcs ; forêts en relief ----------
     /** Sommet au sol : x, y, couleur, 0 (4 entiers courts). */
     private void areas(Tile t) {
-        Mesh g = new Mesh(8);
+        Mesh g = grass = new Mesh(8);
         int w = (int) Math.round(DLON * kx(t.iy) * 10), hgt = (int) Math.round(DLAT * KY * 10);
         int n = count();
         for (int a = 0; a < n; a++) {
@@ -234,10 +242,9 @@ final class World3D implements Closeable {
                 forest(xs, ys, ends, tr, w, hgt);
             }
         }
-        t.groundV = g.vb();
-        t.groundI = g.ib();
-        t.groundN = g.ni;
     }
+
+    private Mesh grass;    // sol de la case en cours (les îlots des ronds-points s'y ajoutent)
 
     private static final int FOREST_H = 275; // 5,5 m
 
@@ -330,11 +337,23 @@ final class World3D implements Closeable {
     private static final double[][] HEX = new double[6][2];
     static { for (int i = 0; i < 6; i++) { HEX[i][0] = Math.cos(i * Math.PI / 3); HEX[i][1] = Math.sin(i * Math.PI / 3); } }
 
+    /** Un sapin : deux cônes. */
+    private void pine(int x, int y, double r, double h) {
+        for (int k = 0; k < 2; k++) {
+            int b = cur.nv, z0 = (int) (h * (k == 0 ? 0.12 : 0.45)), z1 = (int) (h * (k == 0 ? 0.72 : 1));
+            double rr = r * (k == 0 ? 0.85 : 0.6);
+            for (double[] c : HEX) vert(x + (int) (c[0] * rr), y + (int) (c[1] * rr), z0, (int) (c[0] * 115), (int) (c[1] * 115), 30, V_PINE, x, y);
+            vert(x, y, z1, 0, 0, 110, V_PINE, x, y);
+            for (int i = 0; i < 6; i++) cur.tri(b + i, b + (i + 1) % 6, b + 6);
+        }
+    }
+
     private void tree(int x, int y) {
         int hs = (x * 7919 ^ y * 104729) & 0x7fffffff;
         double r = (1.7 + (hs % 100) / 100.0 * 1.1) * 50, h = (5.2 + (hs / 100 % 100) / 100.0 * 2.8) * 50;
         room(20);
         about(x, y, r * UNIT, h * UNIT, hs);
+        if (hs / 7 % 6 == 0) { pine(x, y, r, h * 1.15); return; }
         int b = cur.nv;
         for (int k = 0; k < 3; k++) {
             double rr = r * CROWN[k][0], z = h * CROWN[k][1];
@@ -437,9 +456,106 @@ final class World3D implements Closeable {
             } else if (i % step == 0) { tree(px[i], py[i]); trees++; }
         }
         t.trees = trees;
+        for (float[] g : greens) if (g[2] > 5) { // quelques arbres au milieu du rond-point
+            int n = g[2] > 11 ? 5 : 1;
+            for (int i = 0; i < n; i++) { double a = i * 2.4; float r = n == 1 ? 0 : g[2] * 0.45f; tree(Math.round((g[0] + r * (float) Math.cos(a)) / UNIT), Math.round((g[1] + r * (float) Math.sin(a)) / UNIT)); }
+        }
         t.solids = Arrays.copyOf(solid, nSolid);
+        t.town = nb >= 25;
+        info = 0;
+        tint = 0;
+        Mesh glow = new Mesh(8);
+        if (roofs) {
+            roadside();
+            lamps(t, glow);
+        }
+        t.glowV = glow.vb();
+        t.glowI = glow.ib();
+        t.glowN = glow.ni;
         vols.addAll(forests);
         t.maxH = Math.max(t.maxH, 9);
+    }
+
+    /** Parapets des ponts, glissières des autoroutes, barrières des passages à niveau. */
+    private void roadside() {
+        for (Road r : road) {
+            boolean bridge = (r.fl & F_BRIDGE) != 0 && r.lay >= 0 && r.c != C_STREAM && r.c != C_PATH, fast = r.c == 0 && (r.fl & (F_TUNNEL | F_ROUND)) == 0;
+            if (!bridge && !fast) continue;
+            if (cur != null && vols.size() > 3) return;
+            float len = 0, s = 0;
+            for (int i = 1; i < r.n; i++) len += Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
+            float a = bridge ? 0 : (r.fl & F_J0) != 0 ? 40 : 0, b = len - (bridge ? 0 : (r.fl & F_J1) != 0 ? 40 : 0);
+            for (int i = 1; i < r.n; i++) {
+                float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], l = (float) Math.hypot(dx, dy);
+                if (l < 0.05f) continue;
+                float u = Math.max(a, s) - s, v = Math.min(b, s + l) - s;
+                s += l;
+                if (v - u < 0.5f) continue;
+                for (int k = -1; k <= 1; k += 2) {
+                    float o = k * (r.hw + (bridge ? 0.25f : 0.5f)), px = r.x[i - 1] - dy / l * o, py = r.y[i - 1] + dx / l * o;
+                    int x0 = Math.round((px + dx / l * u) / UNIT), y0 = Math.round((py + dy / l * u) / UNIT), x1 = Math.round((px + dx / l * v) / UNIT), y1 = Math.round((py + dy / l * v) / UNIT);
+                    int h = bridge ? 48 : 36, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+                    wall(x0, y0, x1, y1, h, cx, cy, V_RAILING);
+                    wall(x1, y1, x0, y0, h, cx, cy, V_RAILING);
+                }
+            }
+        }
+        for (float[] g : gates) for (int s = -1; s <= 1; s += 2) {
+            // à droite de chaque côté : poteau, croix de Saint-André et barrière levée, rouge et blanche
+            float d = (s < 0 ? g[5] : g[6]) + s * 4.2f, o = g[4] + 0.7f;
+            int x = Math.round((g[0] + g[2] * d - g[3] * s * o) / UNIT), y = Math.round((g[1] + g[3] * d + g[2] * s * o) / UNIT);
+            box(x, y, 0, 60, 14, V_POLE);
+            for (int i = 0; i < 5; i++) box(x, y, 60 + i * 45, 105 + i * 45, 7, i % 2 == 0 ? V_RED : V_LAMP);
+        }
+    }
+
+    private static final int V_RAILING = V_POLE;
+
+    /** Lampadaires le long des rues bâties et des autoroutes, et leur lumière au sol. */
+    private void lamps(Tile t, Mesh glow) {
+        boolean[] built = new boolean[14 * 14]; // y a-t-il un bâtiment par ici ? (carrés de 32 m)
+        for (int i = 0; i + 3 < nSolid; i += 4) {
+            if (solid[i + 3] < 5 || solid[i + 2] < 3) continue;
+            int a = (int) (solid[i] / 32), b = (int) (solid[i + 1] / 32);
+            for (int q = -1; q <= 1; q++) for (int p = -1; p <= 1; p++) if (a + p >= 0 && a + p < 14 && b + q >= 0 && b + q < 14) built[(b + q) * 14 + a + p] = true;
+        }
+        int n = 0;
+        for (Road r : road) {
+            if (r.c > 5 || pass(r) == 0 || (r.fl & F_ROUND) != 0) continue;
+            float step = r.c == 0 ? 46 : 34, next = step * 0.5f, s = 0, len = 0;
+            for (int i = 1; i < r.n; i++) len += Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
+            if (len < 24) continue;
+            if (len < step * 1.5f) next = len / 2;
+            int side = 1;
+            for (int i = 1; i < r.n; i++) {
+                float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], l = (float) Math.hypot(dx, dy);
+                if (l < 0.02f) continue;
+                for (; next < s + l && next < len - 7; next += step) {
+                    float u = (next - s) / l, x = r.x[i - 1] + u * dx, y = r.y[i - 1] + u * dy;
+                    int a = (int) (x / 32), b = (int) (y / 32);
+                    if (r.c > 0 && (a < 0 || b < 0 || a >= 14 || b >= 14 || !built[b * 14 + a])) continue;
+                    if (++n > 150) return;
+                    side = r.c == 0 || (r.fl & F_ONEWAY) != 0 ? 1 : -side;
+                    float nx = dy / l * side, ny = -dx / l * side, o = r.hw + (r.c == 0 ? 1.2f : 0.8f), in = r.c == 0 ? 2.2f : 1.3f;
+                    int px = Math.round((x + nx * o) / UNIT), py = Math.round((y + ny * o) / UNIT), h = r.c <= 1 ? 460 : 320;
+                    box(px, py, 0, h, 4, V_POLE);
+                    box(Math.round((x + nx * (o - in)) / UNIT), Math.round((y + ny * (o - in)) / UNIT), h - 10, h + 4, 16, V_LAMP);
+                    box(Math.round((x + nx * (o - in / 2)) / UNIT), Math.round((y + ny * (o - in / 2)) / UNIT), h - 4, h + 2, 12, V_POLE);
+                    // tache de lumière
+                    int R = r.c <= 1 ? 650 : 480, gx = Math.round((x + nx * (o - in - 1)) / UNIT), gy = Math.round((y + ny * (o - in - 1)) / UNIT), g = glow.nv;
+                    for (int q = 0; q < 4; q++) {
+                        int e = q % 3 == 0 ? -1 : 1, f = q < 2 ? -1 : 1, at = glow.need();
+                        glow.sh(at, gx + e * R);
+                        glow.sh(at + 2, gy + f * R);
+                        glow.sh(at + 4, e * 1000);
+                        glow.sh(at + 6, f * 1000);
+                    }
+                    glow.tri(g, g + 1, g + 2);
+                    glow.tri(g, g + 2, g + 3);
+                }
+                s += l;
+            }
+        }
     }
 
     private final int[] hx = new int[4], hy = new int[4];
@@ -617,8 +733,10 @@ final class World3D implements Closeable {
             if (r.c != C_PATH && r.c != C_STREAM && r.n > 2) { float[][] q = smooth(r.x, r.y, r.n); r.x = q[0]; r.y = q[1]; r.n = r.x.length; }
             if (r.name > 0 && r.name <= nn && r.c <= 5) label(t, r, names[r.name]);
         }
-        crossings(rs);
+        java.util.HashMap<Long, java.util.ArrayList<Integer>> nodes = crossings(rs);
         road = rs;
+        islands(rs);
+        rails(rs);
         java.util.List<Object[]> feet = feet(t);
         for (Road r : rs) if (r.c <= 5 && lanes != null && (r.fl & F_ROUND) == 0) lanesOf(t, r);
         for (Road r : rs) {
@@ -627,10 +745,16 @@ final class World3D implements Closeable {
         }
         Mesh m = new Mesh(16), k = new Mesh(16);
         for (int pass = 0; pass < 4; pass++) {
+            // au sol : petites voies d'accès, coins arrondis, rues, puis grandes routes
+            for (int turn = 0; turn < (pass == 1 ? 3 : 1); turn++) {
+            if (pass == 1 && turn == 1) { t.walkFrom = m.ni; corners(m, rs, nodes); }
+            if (pass == 1 && turn == 2) t.walkTo = m.ni;
             for (Road r : rs) if (pass(r) == pass && m.nv < 52000) {
                 boolean road = r.c <= 6;
+                if (pass == 1 && turn != (r.c >= 6 ? 0 : r.c >= 2 ? 1 : 2)) continue;
                 if (r.c == C_RAIL || r.c == C_TRAM) { // deux rails fins (et le ballast pour le train)
                     if (r.c == C_RAIL) ribbon(m, r.x, r.y, r.n, r.hw, L_MOTORWAY, false, false, 0);
+                    if (r.c == C_RAIL && roofs && m.nv < 30000) sleepers(m, r);
                     for (int k2 = -1; k2 <= 1; k2 += 2) {
                         float[][] q = offset(r.x, r.y, r.n, 0.72f * k2);
                         ribbon(m, q[0], q[1], r.n, 0.075f, L_RAIL, false, false, 0);
@@ -643,11 +767,16 @@ final class World3D implements Closeable {
                 else ribbon(m, r.x, r.y, r.n, r.hw, col, road && (r.fl & F_BRIDGE) == 0 || (r.fl & F_J0) != 0,
                         road && (r.fl & F_BRIDGE) == 0 || (r.fl & F_J1) != 0, 0);
             }
+            }
             t.lineEnd[pass] = m.ni;
         }
         for (int pass = 1; pass < 4; pass += 2) {
             for (Road r : rs) if (r.c <= 4 && pass(r) == pass && k.nv < 52000) marks(k, r);
             for (Object[] f : feet) if (pass(((Foot) f[0]).r) == pass && k.nv < 57000) painted(k, (Foot) f[0], (Marks.Mark) f[1]);
+            if (pass == 1) for (float[] g : gates) for (int s = -1; s <= 1; s += 2) { // ligne d'arrêt avant les voies
+                float d = (s < 0 ? g[5] : g[6]) + s * 5.2f;
+                bar(k, g[0] + g[2] * d, g[1] + g[3] * d, -g[2] * s, -g[3] * s, g[4] / 2, 0, g[4] / 2 - 0.3f, 0.22f, L_MARK);
+            }
             t.markEnd[pass / 2] = k.ni;
         }
         t.lineV = m.vb();
@@ -832,7 +961,7 @@ final class World3D implements Closeable {
     private static final float DASH = 3f, PERIOD = 12f;
 
     /** Où s'arrête le marquage ? Seulement aux vrais carrefours : devant une petite rue de côté, il continue. */
-    private static void crossings(Road[] rs) {
+    private static java.util.HashMap<Long, java.util.ArrayList<Integer>> crossings(Road[] rs) {
         java.util.HashMap<Long, java.util.ArrayList<Integer>> ends = new java.util.HashMap<>();
         for (int i = 0; i < rs.length; i++) {
             Road r = rs[i];
@@ -855,6 +984,151 @@ final class World3D implements Closeable {
                     if (b != a && b != same && q.c <= Math.max(4, Math.min(5, r.c + 1))) hw = Math.max(hw, q.hw + 3);
                 }
                 if ((a & 1) == 0) r.cut0 = hw; else r.cut1 = hw;
+            }
+        }
+        return ends;
+    }
+
+    /** Coins de rue arrondis : entre deux rues voisines d'un carrefour, un petit quart de cercle de chaussée. */
+    private static void corners(Mesh m, Road[] rs, java.util.HashMap<Long, java.util.ArrayList<Integer>> nodes) {
+        double[][] u = new double[12][];
+        for (java.util.ArrayList<Integer> l : nodes.values()) {
+            int n = 0;
+            for (int e : l) {
+                Road r = rs[e >> 1];
+                if (r.c < 2 || pass(r) != 1 || n == 12 || (r.way != null && Math.abs(r.way.off) > 0.4)) continue;
+                double[] d = away(r, e & 1);
+                int at = (e & 1) == 0 ? 0 : r.n - 1;
+                float len = 0;
+                for (int i = 1; i < r.n && len < 12; i++) len += Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
+                u[n++] = new double[]{Math.atan2(d[1], d[0]), d[0], d[1], (e & 1) == 0 ? r.h0 : r.h1, r.c, r.x[at], r.y[at], len};
+            }
+            if (n < 2 || m.nv > 50000) continue;
+            for (int i = 1; i < n; i++) { // tri par angle
+                double[] q = u[i];
+                int j = i - 1;
+                while (j >= 0 && u[j][0] > q[0]) { u[j + 1] = u[j]; j--; }
+                u[j + 1] = q;
+            }
+            for (int i = 0; i < n; i++) {
+                double[] a = u[i], b = u[(i + 1) % n];
+                double th = b[0] - a[0];
+                if (th <= 0) th += 2 * Math.PI;
+                if (th < 0.6 || th > 2.55) continue;
+                // bord gauche de a et bord droit de b : leur croisement
+                double cr = a[1] * b[2] - a[2] * b[1];
+                if (Math.abs(cr) < 0.1) continue;
+                double wx = b[3] * b[2] + a[3] * a[2], wy = -b[3] * b[1] - a[3] * a[1], s = (wx * b[2] - wy * b[1]) / cr;
+                double px = a[5] - a[3] * a[2] + s * a[1], py = a[6] + a[3] * a[1] + s * a[2];
+                double r = a[4] == 6 || b[4] == 6 ? 2.6 : a[4] <= 3 && b[4] <= 4 || b[4] <= 3 && a[4] <= 4 ? 6 : 4.2, t = r / Math.tan(th / 2), max = Math.min(9, Math.min(a[7], b[7]) - 1 - Math.max(0, s));
+                if (max < 1) continue;
+                if (t > max) { r *= max / t; t = max; }
+                double bx = a[1] + b[1], by = a[2] + b[2], bl = Math.max(1e-6, Math.hypot(bx, by)), cx = px + bx / bl * r / Math.sin(th / 2), cy = py + by / bl * r / Math.sin(th / 2);
+                double a0 = Math.atan2(py + t * a[2] - cy, px + t * a[1] - cx), da = Glide.wrap(Math.toDegrees(Math.atan2(py + t * b[2] - cy, px + t * b[1] - cx) - a0)) * Math.PI / 180;
+                int o = m.nv, k = 6;
+                lv(m, (float) (px - bx / bl * 0.6), (float) (py - by / bl * 0.6), 0, 0, 0.3f, 0, L_ROAD, 0, UNIT);
+                for (int q = 0; q <= k; q++) {
+                    double g = a0 + da * q / k, nx = -Math.cos(g), ny = -Math.sin(g); // vers le centre de l'arc : l'extérieur de la chaussée
+                    lv(m, (float) (cx - nx * (r + 0.3)), (float) (cy - ny * (r + 0.3)), nx, ny, 0.3f, 1, L_ROAD, 0, UNIT);
+                }
+                for (int q = 0; q < k; q++) m.tri(o, o + 1 + q, o + 2 + q);
+            }
+        }
+    }
+
+    private final ArrayList<float[]> greens = new ArrayList<>(); // îlots : centre, rayon
+
+    /** Ronds-points : le cercle est retrouvé d'après la chaussée, et son centre devient un îlot vert. */
+    private void islands(Road[] rs) {
+        greens.clear();
+        int n = rs.length;
+        int[] up = new int[n];
+        for (int i = 0; i < n; i++) up[i] = i;
+        for (int i = 0; i < n; i++) if (ring(rs[i])) for (int j = 0; j < i; j++) if (ring(rs[j]) && touch(rs[i], rs[j])) {
+            int a = i, b = j;
+            while (up[a] != a) a = up[a];
+            while (up[b] != b) b = up[b];
+            up[a] = b;
+        }
+        for (int g = 0; g < n; g++) {
+            if (up[g] != g || !ring(rs[g])) continue;
+            // cercle au plus près de tous les points
+            double sx = 0, sy = 0, k = 0, hw = 0;
+            for (int i = 0; i < n; i++) if (ring(rs[i]) && root(up, i) == g) { hw = Math.max(hw, rs[i].hw); for (int q = 0; q < rs[i].n; q++) { sx += rs[i].x[q]; sy += rs[i].y[q]; k++; } }
+            if (k < 5) continue;
+            double mx = sx / k, my = sy / k, suu = 0, suv = 0, svv = 0, suz = 0, svz = 0, sz = 0;
+            for (int i = 0; i < n; i++) if (ring(rs[i]) && root(up, i) == g) for (int q = 0; q < rs[i].n; q++) {
+                double x = rs[i].x[q] - mx, y = rs[i].y[q] - my, z = x * x + y * y;
+                suu += x * x; suv += x * y; svv += y * y; suz += x * z; svz += y * z; sz += z;
+            }
+            double det = suu * svv - suv * suv;
+            if (det < 1) continue;
+            double cx = (suz * svv - svz * suv) / det / 2, cy = (svz * suu - suz * suv) / det / 2, R = Math.sqrt(cx * cx + cy * cy + sz / k);
+            cx += mx;
+            cy += my;
+            if (!(R > 4 && R < 70)) continue;
+            boolean[] seen = new boolean[12];
+            double err = 0;
+            for (int i = 0; i < n; i++) if (ring(rs[i]) && root(up, i) == g) for (int q = 0; q < rs[i].n; q++) {
+                double x = rs[i].x[q] - cx, y = rs[i].y[q] - cy;
+                err = Math.max(err, Math.abs(Math.hypot(x, y) - R));
+                seen[(int) Math.floor((Math.atan2(y, x) / Math.PI + 1) * 6) % 12] = true;
+            }
+            int arc = 0;
+            for (boolean b : seen) if (b) arc++;
+            double in = R - hw;
+            if (arc < 4 || err > 1 + R * 0.08 || in < 1.5 || grass.nv > 59000) continue;
+            int o = grass.nv, c = in > 12 ? 40 : 24;
+            for (int q = -1; q < c; q++) {
+                double a = q * 2 * Math.PI / c, r = q < 0 ? 0 : in;
+                int at = grass.need();
+                grass.sh(at, (int) Math.round((cx + Math.cos(a) * r) / UNIT));
+                grass.sh(at + 2, (int) Math.round((cy + Math.sin(a) * r) / UNIT));
+                grass.sh(at + 4, 2);
+                grass.sh(at + 6, 0);
+            }
+            for (int q = 0; q < c; q++) grass.tri(o, o + 1 + q, o + 1 + (q + 1) % c);
+            greens.add(new float[]{(float) cx, (float) cy, (float) in});
+        }
+    }
+
+    private static int root(int[] up, int i) { while (up[i] != i) i = up[i]; return i; }
+
+    private static boolean ring(Road r) { return (r.fl & F_ROUND) != 0 && r.c <= 6 && (r.fl & F_TUNNEL) == 0; }
+
+    private static boolean touch(Road a, Road b) {
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) {
+            int p = i == 0 ? 0 : a.n - 1, q = j == 0 ? 0 : b.n - 1;
+            if (Math.abs(a.x[p] - b.x[q]) < 0.15f && Math.abs(a.y[p] - b.y[q]) < 0.15f) return true;
+        }
+        return false;
+    }
+
+    private final ArrayList<float[]> gates = new ArrayList<>(); // passages à niveau : x, y, direction de la route, demi-largeur
+
+    /** Passages à niveau : là où une voie ferrée croise une route au même niveau. */
+    private void rails(Road[] rs) {
+        gates.clear();
+        if (!roofs) return;
+        for (Road t : rs) {
+            if (t.c != C_RAIL || pass(t) != 2) continue;
+            for (Road r : rs) {
+                if (r.c > 5 || r.c < 2 || pass(r) != 1) continue;
+                for (int i = 1; i < t.n; i++) for (int j = 1; j < r.n; j++) {
+                    double ax = t.x[i - 1], ay = t.y[i - 1], bx = t.x[i] - ax, by = t.y[i] - ay, dx = r.x[j] - r.x[j - 1], dy = r.y[j] - r.y[j - 1], cr = bx * dy - by * dx, l = Math.hypot(dx, dy);
+                    if (Math.abs(cr) < 0.3 * l * Math.hypot(bx, by) || l < 0.05) continue;
+                    double ex = r.x[j - 1] - ax, ey = r.y[j - 1] - ay, u = (ex * dy - ey * dx) / cr, v = (ex * by - ey * bx) / cr;
+                    if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+                    float x = (float) (ax + u * bx), y = (float) (ay + u * by);
+                    boolean known = false;
+                    for (float[] g : gates) if (Math.hypot(g[0] - x, g[1] - y) < 14) { // deuxième voie : un seul passage, plus long
+                        known = true;
+                        float s = (x - g[0]) * g[2] + (y - g[1]) * g[3];
+                        g[5] = Math.min(g[5], s);
+                        g[6] = Math.max(g[6], s);
+                    }
+                    if (!known && gates.size() < 12) gates.add(new float[]{x, y, (float) (dx / l), (float) (dy / l), r.hw, 0, 0});
+                }
             }
         }
     }
@@ -911,6 +1185,20 @@ final class World3D implements Closeable {
     private static void bar(Mesh m, float cx, float cy, float dx, float dy, float x, float y, float hw, float hl, int col) {
         float px = cx + dy * x + dx * y, py = cy - dx * x + dy * y;
         ribbon(m, new float[]{px - dx * hl, px + dx * hl}, new float[]{py - dy * hl, py + dy * hl}, 2, hw, col, false, false, 0);
+    }
+
+    /** Traverses sous les rails, tous les 1,5 m. */
+    private static void sleepers(Mesh m, Road r) {
+        float s = 0, next = 0.7f;
+        for (int i = 1; i < r.n; i++) {
+            float dx = r.x[i] - r.x[i - 1], dy = r.y[i] - r.y[i - 1], l = (float) Math.hypot(dx, dy);
+            if (l < 0.02f) continue;
+            for (; next < s + l && m.nv < 40000; next += 1.5f) {
+                float u = (next - s) / l;
+                bar(m, r.x[i - 1] + u * dx, r.y[i - 1] + u * dy, dx / l, dy / l, 0, 0, 1.15f, 0.13f, L_RAIL);
+            }
+            s += l;
+        }
     }
 
     /** Chaussée qui change de largeur en douceur près de ses bouts. */

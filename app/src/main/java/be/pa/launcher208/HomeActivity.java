@@ -545,6 +545,7 @@ public class HomeActivity extends Activity {
         if (i.hasExtra("test_nav_arreter")) App.I.nav.stop();
         if (i.hasExtra("test_3d_fixe")) Drive3D.auto = i.getIntExtra("test_3d_fixe", 1) == 1 ? 0 : 1;
         if (i.hasExtra("test_meteo")) MiniMap.testWeather = i.getIntExtra("test_meteo", -1);
+        if (i.hasExtra("test_mois")) MiniMap.testMonth = i.getIntExtra("test_mois", -1);
         if (i.hasExtra("test_soleil")) MiniMap.testSun = new double[]{i.getIntExtra("test_soleil_az", 240), i.getIntExtra("test_soleil", 1)};
         if (i.hasExtra("test_3d_cran")) P.put(P.LEVEL_3D, i.getIntExtra("test_3d_cran", 0));
         if (i.hasExtra("test_3d")) { P.put(P.VIEW_3D, i.getIntExtra("test_3d", 1) == 1); rebuildForSettings(); }
