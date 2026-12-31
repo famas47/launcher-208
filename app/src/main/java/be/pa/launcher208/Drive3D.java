@@ -328,7 +328,7 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
     /** Un lieu : pastille de couleur avec P, H, une pompe, un éclair ou une tour, puis le nom. */
     private int place(String s, int kind, boolean night, int[] size) {
         float px = U.f(14) * SCALE[QUALITY[level]];
-        if (s.length() > 26) s = s.substring(0, 25).trim() + "…";
+        if (s.length() > 34) s = s.substring(0, 33).trim() + "…";
         tp.setTextSize(px);
         tp.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tp.setColor(night ? 0xFFE8EBF0 : 0xFF1B2027);

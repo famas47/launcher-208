@@ -1743,7 +1743,9 @@ final class Render3D {
     static String spotName(World3D.Spot p) {
         String n = p.name.trim();
         switch (p.kind) {
-            case Places.PARKING: return (n.isEmpty() ? (p.flags & Places.UNDER) != 0 ? "Souterrain" : (p.flags & Places.LEVELS) != 0 ? "À étages" : "" : n)
+            case Places.PARKING:
+                if (n.length() > 20) n = n.substring(0, 19).trim() + "…"; // le nombre de places reste visible
+                return (n.isEmpty() ? (p.flags & Places.UNDER) != 0 ? "Souterrain" : (p.flags & Places.LEVELS) != 0 ? "À étages" : "" : n)
                     + (p.count > 0 ? (n.isEmpty() && (p.flags & 6) == 0 ? "" : " · ") + p.count + " places" : "");
             case Places.FUEL: return n.isEmpty() ? "Carburant" : n;
             case Places.CHARGE: return n.isEmpty() ? "Recharge" : n;
