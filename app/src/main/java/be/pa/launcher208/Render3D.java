@@ -438,7 +438,7 @@ final class Render3D {
             + "return mix(.06,1.,max(smoothstep(9.,24.,b),smoothstep(6.,26.,a)));}\n";
     /** Sorte (0 mur, 1 forêt, 2 arbre, 3 poteau, 4 toit), rayon et hauteur du bâtiment, rangés ensemble dans aP.w. */
     private static final String KIND = "float k=mod(aP.w+.5,8.);k=floor(k);";
-    private static final String VOL_V = "#define FX 0\n" + VOL_HEAD + "uniform vec3 uPal[8];uniform vec3 uRoof[2];uniform vec3 uTint[4];uniform vec3 uFog;uniform vec4 uS;"
+    private static final String VOL_V = "#define FX 0\n" + VOL_HEAD + "uniform vec3 uPal[8];uniform vec3 uRoof[2];uniform vec3 uTint[4];uniform vec4 uS;"
             + "uniform float uG;uniform vec2 uW[5];uniform vec3 uC;varying vec4 vC;varying vec4 vW;\n#if FX>1\nvarying vec3 vT;\n#endif\n"
             // ce bâtiment (centre c, rayon r, hauteur h) est-il entre la caméra et la route devant la voiture ?
             + "float hide(vec2 c,float r,float h){float f=0.;vec2 e=c-uC.xy;for(int i=0;i<5;i++){vec2 d=uW[i]-uC.xy;float L=length(d);float a=dot(e,d)/L;"
@@ -485,10 +485,10 @@ final class Render3D {
     // Au sol, autour de la voiture : ombre douce et lumière des phares. uQ : centre et direction ; uZ : demi-taille, avance, flou
     private static final String FLAT_V = "attribute vec4 aP;uniform mat4 uM;uniform vec4 uQ;uniform vec4 uZ;varying vec2 vT;"
             + "void main(){vT=aP.xy*uZ.xy;vec2 p=uQ.xy+vec2(uQ.w,-uQ.z)*vT.x+uQ.zw*(vT.y+uZ.z);gl_Position=uM*vec4(p,0.,1.);}";
-    private static final String SOFT_F = HEAD + "varying vec2 vT;uniform vec4 uZ;uniform vec4 uCol;"
-            + "void main(){float s=length(max(abs(vT)-uZ.xy+uZ.w,0.))/uZ.w;float a=clamp(1.-s,0.,1.);gl_FragColor=vec4(uCol.rgb,uCol.a*a*a*(3.-2.*a));}";
-    private static final String BEAM_F = HEAD + "varying vec2 vT;uniform vec4 uZ;uniform vec4 uCol;"
-            + "void main(){float y=vT.y/uZ.y*.5+.5,w=.55+y*4.6,o=.7+y*.8;float a=(vT.x-o)/w,b=(vT.x+o)/w;"
+    private static final String SOFT_F = HEAD + "varying vec2 vT;uniform vec4 uY;uniform vec4 uCol;"
+            + "void main(){float s=length(max(abs(vT)-uY.xy+uY.w,0.))/uY.w;float a=clamp(1.-s,0.,1.);gl_FragColor=vec4(uCol.rgb,uCol.a*a*a*(3.-2.*a));}";
+    private static final String BEAM_F = HEAD + "varying vec2 vT;uniform vec4 uY;uniform vec4 uCol;"
+            + "void main(){float y=vT.y/uY.y*.5+.5,w=.55+y*4.6,o=.7+y*.8;float a=(vT.x-o)/w,b=(vT.x+o)/w;"
             + "float f=smoothstep(0.,.05,y)*(1.-y)*(1.-y*.6);gl_FragColor=vec4(uCol.rgb,uCol.a*f*min(1.,exp(-a*a)+exp(-b*b)));}";
     // Pluie et neige : des traits (ou des points) qui tombent, calculés par la puce
     private static final String RAIN_V = "attribute vec4 aP;uniform vec4 uQ;uniform float uT;varying float vA;"
@@ -762,8 +762,19 @@ final class Render3D {
         GLES20.glEnable(GLES20.GL_CULL_FACE);
         Prog p = pVol;
         if (effects > 1) {
-            if (pVolX == null) pVolX = prog(VOL_V.replace("#define FX 0", "#define FX 2"), VOL_F.replace("#define FX 0", "#define FX 2"), "aP", "aC", "aN");
-            p = pVolX;
+            if (pVolX == null) {
+                try {
+                    pVolX = prog(VOL_V.replace("#define FX 0", "#define FX 2"), VOL_F.replace("#define FX 0", "#define FX 2"), "aP", "aC", "aN");
+                    pSnow = prog(RAIN_V, SNOW_F, "aP");
+                    pRain = prog(RAIN_V, RAIN_F, "aP");
+                } catch (RuntimeException e) {
+                    // cette puce refuse les effets les plus poussés : la vue continue sans eux
+                    CrashLog.soft("vue 3D (effets)", e);
+                    pVolX = null;
+                    effects = 1;
+                }
+            }
+            if (pVolX != null) p = pVolX;
         }
         use(p, 3);
         common(p, R);
@@ -775,7 +786,7 @@ final class Render3D {
         GLES20.glUniform1f(p.u("uPx"), pixel() * 0.35f);
         GLES20.glUniform3f(p.u("uC"), (float) (-fx * camBack), (float) (-fy * camBack), (float) camHigh);
         for (int i = 0; i < 5; i++) GLES20.glUniform2f(p.uw(i), aheadXY[2 * i], aheadXY[2 * i + 1]);
-        if (effects > 1) {
+        if (p == pVolX) {
             float n = nightMix;
             GLES20.glUniform4f(p.u("uWin"), 0.60f * (1 - n) + 0.13f * n, 0.68f * (1 - n) + 0.16f * n, 0.77f * (1 - n) + 0.22f * n, n);
             GLES20.glUniform3f(p.u("uLit"), 1f, 0.80f, 0.47f);
@@ -879,6 +890,7 @@ final class Render3D {
         GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
         GLES20.glUniform4f(p.u("uQ"), (float) x, (float) y, (float) Math.sin(a), (float) Math.cos(a));
         GLES20.glUniform4f(p.u("uZ"), (float) hw, (float) hl, (float) fwd, (float) soft);
+        GLES20.glUniform4f(p.u("uY"), (float) hw, (float) hl, (float) fwd, (float) soft);
     }
 
     /** Les phares éclairent la route devant (la nuit). */
@@ -894,9 +906,8 @@ final class Render3D {
         float a = now[RAIN] * now[MOVE], b = now[SNOW] * now[MOVE];
         if (a <= 0 && b <= 0) return;
         boolean snow = b > a;
-        if (snow && pSnow == null) pSnow = prog(RAIN_V, SNOW_F, "aP");
-        if (!snow && pRain == null) pRain = prog(RAIN_V, RAIN_F, "aP");
         Prog p = snow ? pSnow : pRain;
+        if (p == null) return;
         use(p, 1);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, rainBuf);
         GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
