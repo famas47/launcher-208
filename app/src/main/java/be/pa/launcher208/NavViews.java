@@ -12,6 +12,80 @@ final class NavViews {
     private NavViews() { }
 
     /** Flèche blanche de la prochaine manœuvre (virage, rond-point, demi-tour, arrivée). */
+    /** Les bandes avant le carrefour : celles à prendre bien visibles, les autres effacées. */
+    static final class LaneRow extends View {
+        private Guide.Lane lane;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), dash = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path(), head = new Path();
+
+        LaneRow(Context c) {
+            super(c);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            dash.setStyle(Paint.Style.STROKE);
+            dash.setStrokeWidth(U.f(1.5f));
+            dash.setPathEffect(new android.graphics.DashPathEffect(new float[]{U.f(6), U.f(5)}, 0));
+        }
+
+        void set(Guide.Lane l) {
+            if (l == lane) return;
+            boolean size = l != null && (lane == null || lane.ok.length != l.ok.length);
+            lane = l;
+            setVisibility(l == null ? GONE : VISIBLE);
+            if (l != null) setContentDescription(l.toString());
+            if (size) requestLayout();
+            invalidate();
+        }
+
+        private float step() { return U.f(lane != null && lane.ok.length > 6 ? 34 : 42); }
+
+        @Override protected void onMeasure(int w, int h) {
+            setMeasuredDimension(lane == null ? 0 : Math.round(step() * lane.ok.length), MeasureSpec.getSize(h));
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            if (lane == null) return;
+            float w = step(), h = getHeight();
+            dash.setColor(Pal.night ? 0x59FFFFFF : 0x40000000);
+            for (int i = 0; i < lane.ok.length; i++) {
+                if (i > 0) { path.reset(); path.moveTo(i * w, h * 0.06f); path.lineTo(i * w, h * 0.94f); c.drawPath(path, dash); }
+                p.setColor(lane.ok[i] ? (Pal.night ? 0xFF5B9BFF : 0xFF2563EB) : (Pal.night ? 0x52FFFFFF : 0x40000000));
+                int t = lane.turns[i] & 7;
+                if (t == 0) t = Lanes.THROUGH;
+                float x = (i + 0.5f) * w, s = h / 40f;
+                boolean l = (t & Lanes.LEFT) != 0, r = (t & Lanes.RIGHT) != 0, up = (t & Lanes.THROUGH) != 0;
+                if (l != r) x += (l ? 5 : -5) * s; // la flèche entière reste au milieu de sa bande
+                // un seul tracé par bande : pas de tache là où les traits semi-transparents se croisent
+                path.reset();
+                head.reset();
+                if (up) { path.moveTo(x, h - 5 * s); path.lineTo(x, 12 * s); tip(x, 4 * s, 0, -1, s); }
+                for (int k = -1; k <= 1; k += 2) {
+                    if (k < 0 ? !l : !r) continue;
+                    float y = up ? 24 * s : 14 * s;
+                    path.moveTo(x, h - 5 * s);
+                    path.lineTo(x, y + 6 * s);
+                    path.quadTo(x, y, x + k * 6 * s, y);
+                    path.lineTo(x + k * 8 * s, y);
+                    tip(x + k * 16 * s, y, k, 0, s);
+                }
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(4.2f * s);
+                c.drawPath(path, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawPath(head, p);
+            }
+        }
+
+        /** Pointe pleine en (x, y), dans la direction (dx, dy). */
+        private void tip(float x, float y, float dx, float dy, float s) {
+            float bx = x - dx * 9 * s, by = y - dy * 9 * s;
+            head.moveTo(x, y);
+            head.lineTo(bx - dy * 6.5f * s, by + dx * 6.5f * s);
+            head.lineTo(bx + dy * 6.5f * s, by - dx * 6.5f * s);
+            head.close();
+        }
+    }
+
     static final class Arrow extends View {
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();

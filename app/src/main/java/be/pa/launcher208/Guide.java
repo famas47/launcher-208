@@ -23,6 +23,68 @@ final class Guide {
         }
     }
 
+    /** Les bandes avant un carrefour, et celles qui permettent de suivre l'itinéraire. */
+    static final class Lane {
+        double at;        // distance depuis le départ de l'itinéraire (m)
+        int[] turns;      // flèche de chaque bande, de gauche à droite (Lanes.LEFT, THROUGH, RIGHT)
+        boolean[] ok;     // bande à prendre
+        @Override public String toString() {
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < ok.length; i++) b.append(ok[i] ? "[" : "").append(turns[i] & 7).append(ok[i] ? "]" : "").append(' ');
+            return String.format(java.util.Locale.ROOT, "%.0f m : %s", at, b.toString().trim());
+        }
+    }
+
+    /** Bandes à prendre tout au long de l'itinéraire, là où des flèches sont peintes au sol. */
+    static ArrayList<Lane> lanes(NavGraph g, Lanes l, Router.Route r, ArrayList<Step> steps) {
+        ArrayList<Lane> out = new ArrayList<>();
+        if (l == null) return out;
+        RoadMatch m = new RoadMatch(g);
+        double[] q = new double[3];
+        Lanes.Info next = null;
+        for (int k = 0; k + 1 < r.edges.length; k++) {
+            Lanes.Info in = next != null ? next : info(g, l, m, r.edges[k], q);
+            next = info(g, l, m, r.edges[k + 1], q);
+            if (in == null || in.n < 2 || in.turns == null) continue;
+            // la même rue continue avec les mêmes flèches : le carrefour est plus loin
+            if (next != null && next.turns != null && java.util.Arrays.equals(in.turns, next.turns)) continue;
+            double at = r.cum[r.edgeFirstPoint[k + 1]], a = Glide.wrap(m.startHead(r.edges[k + 1]) - m.endHead(r.edges[k]));
+            int move = a > 35 ? Lanes.RIGHT : a < -35 ? Lanes.LEFT : Lanes.THROUGH;
+            if (move == Lanes.THROUGH && steps != null) for (Step s : steps) {
+                if (Math.abs(s.at - at) > 12 || s.action.startsWith("rp") || s.action.equals("arrivee")) continue;
+                if (s.action.contains("droite") || s.action.equals("sortie")) move = Lanes.RIGHT;
+                else if (s.action.contains("gauche")) move = Lanes.LEFT;
+            }
+            Lane w = new Lane();
+            w.at = at;
+            w.turns = in.turns;
+            w.ok = new boolean[in.n];
+            int good = pick(in, move, w.ok);
+            if (good == 0 && Math.abs(a) > 10) good = pick(in, a > 0 ? Lanes.RIGHT : Lanes.LEFT, w.ok); // carrefour en biais
+            if (good == 0 || good == in.n) continue; // rien à dire
+            out.add(w);
+        }
+        return out;
+    }
+
+    private static int pick(Lanes.Info in, int move, boolean[] ok) {
+        int n = 0;
+        for (int i = 0; i < in.n; i++) {
+            int t = in.turns[i] & 7;
+            ok[i] = !in.bus(i) && (t == 0 ? move == Lanes.THROUGH : (t & move) != 0);
+            if (ok[i]) n++;
+        }
+        return n;
+    }
+
+    /** Bandes à la fin d'un tronçon (10 m avant le carrefour). */
+    private static Lanes.Info info(NavGraph g, Lanes l, RoadMatch m, int s, double[] q) {
+        RoadMatch.Geo o = m.geo(s);
+        RoadMatch.point(o, Math.max(o.len() / 2, o.len() - 10), q);
+        int e = s >> 1;
+        return l.at(q[0], q[1], q[2], g.rank(e), !(g.fwd(e) && g.bwd(e)), g.link(e));
+    }
+
     /** Texte affiché pour une instruction. */
     static String text(Step s) {
         switch (s.action) {

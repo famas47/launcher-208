@@ -24,11 +24,15 @@ final class World3D implements Closeable {
     static final int C_PATH = 7, C_RAIL = 8, C_TRAM = 9, C_STREAM = 10;
     static final int F_ONEWAY = 1, F_BRIDGE = 2, F_TUNNEL = 4, F_J0 = 8, F_J1 = 16, F_ROUND = 32;
     // couleurs des volumes et des zones (numéro dans la palette de Render3D)
-    static final int V_BUILDING = 0, V_FOREST = 1, V_TREE = 2, V_POLE = 3;
+    static final int V_BUILDING = 0, V_FOREST = 1, V_TREE = 2, V_POLE = 3, V_ROOF = 4;
     static final int L_PATH = 0, L_ROAD = 1, L_RAIL = 2, L_WATER = 3, L_MARK = 4, L_ROUTE = 5, L_TUNNEL = 6, L_MOTORWAY = 7;
 
     /** Bandes de circulation exactes (Lanes), si elles sont connues : marquages et flèches au sol. */
     static volatile Lanes lanes;
+    /** Passages pour piétons et lignes d'arrêt, s'ils sont connus. */
+    static volatile Marks marks;
+    /** Toits en pente sur les maisons (un peu plus de triangles : pas pour les puces lentes). */
+    static volatile boolean roofs = true;
 
     private final RandomAccessFile f;
     private final int[] keys, pos, len;
@@ -82,6 +86,7 @@ final class World3D implements Closeable {
         final int[] markEnd = new int[2]; // au sol, puis sur pont
         final ArrayList<ByteBuffer> volV = new ArrayList<>(), volI = new ArrayList<>();
         int volFar;      // dans le premier tampon : fin des gros bâtiments (les seuls dessinés au loin)
+        float[] solids; // bâtiments et arbres : centre x, y (m), rayon, hauteur
         int buildings, trees, bytes;
         float maxH;
         final ArrayList<Label> labels = new ArrayList<>();
@@ -278,13 +283,31 @@ final class World3D implements Closeable {
         cur.sh(o, x);
         cur.sh(o + 2, y);
         cur.sh(o + 4, z);
-        cur.sh(o + 6, col);
+        cur.sh(o + 6, col | info);
         cur.sh(o + 8, cx);
         cur.sh(o + 10, cy);
         cur.v[o + 12] = (byte) nx;
         cur.v[o + 13] = (byte) ny;
         cur.v[o + 14] = (byte) nz;
-        cur.v[o + 15] = 0;
+        cur.v[o + 15] = tint;
+    }
+    private int info;     // rayon (m) << 3 | hauteur (par 2 m) << 9 : pour effacer ce qui cache la route
+    private byte tint;    // teinte de ce bâtiment ou de cet arbre, −127 à 127
+
+    private float[] solid = new float[1024];
+    private int nSolid;
+
+    private void about(int x, int y, double r, double h, int seed) {
+        info = (int) Math.max(1, Math.min(63, r)) << 3 | (int) Math.max(1, Math.min(63, Math.ceil(h / 2))) << 9;
+        seed ^= seed >>> 15;
+        seed *= 0x2c1b3c6d;
+        seed ^= seed >>> 12;
+        tint = (byte) ((seed & 0x7fffffff) % 255 - 127);
+        if (nSolid + 4 > solid.length) solid = Arrays.copyOf(solid, solid.length * 2);
+        solid[nSolid++] = x * UNIT;
+        solid[nSolid++] = y * UNIT;
+        solid[nSolid++] = info >> 3 & 63;
+        solid[nSolid++] = (info >> 9) * 2;
     }
 
     /** Mur de a vers b (contour dans le sens inverse des aiguilles d'une montre : l'extérieur est à droite). */
@@ -311,6 +334,7 @@ final class World3D implements Closeable {
         int hs = (x * 7919 ^ y * 104729) & 0x7fffffff;
         double r = (1.7 + (hs % 100) / 100.0 * 1.1) * 50, h = (5.2 + (hs / 100 % 100) / 100.0 * 2.8) * 50;
         room(20);
+        about(x, y, r * UNIT, h * UNIT, hs);
         int b = cur.nv;
         for (int k = 0; k < 3; k++) {
             double rr = r * CROWN[k][0], z = h * CROWN[k][1];
@@ -350,7 +374,15 @@ final class World3D implements Closeable {
     private void volumes(Tile t) {
         int np = count();
         int[] px = new int[np], py = new int[np], pk = new int[np];
-        for (int i = 0; i < np; i++) { pk[i] = u8(); px[i] = var() * 5; py[i] = var() * 5; }
+        for (int i = 0; i < np; i++) {
+            pk[i] = u8();
+            px[i] = var() * 5;
+            py[i] = var() * 5;
+            if (pk[i] == 1) aside(px, py, i);
+        }
+        info = 0;
+        tint = 0;
+        nSolid = 0;
         // les bâtiments d'abord, du plus gros au plus petit : au loin, on n'envoie que le début
         ArrayList<Mesh> forests = new ArrayList<>(vols);
         vols.clear();
@@ -364,6 +396,7 @@ final class World3D implements Closeable {
             if (n < 3) throw new IllegalStateException("case abîmée");
             if (n > xs.length) { xs = new int[n]; ys = new int[n]; }
             // (murs mitoyens signalés dans le fichier : dessinés quand même, car le voisin peut s'aplatir devant la caméra)
+            int party = raw[p] & 127;
             p += (n + 6) / 7;
             int x = 0, y = 0;
             long sx = 0, sy = 0, ar = 0;
@@ -381,6 +414,8 @@ final class World3D implements Closeable {
             if (far && (m3 < 900 || vols.size() > 1)) { far = false; t.volFar = vols.isEmpty() ? 0 : vols.get(0).ni; }
             t.maxH = Math.max(t.maxH, h * UNIT);
             boolean ccw = ar >= 0;
+            about(cx, cy, Math.sqrt(Math.abs(ar) * 0.5 / Math.PI) * UNIT, h * UNIT, cx * 7919 ^ cy * 104729 ^ t.key);
+            if (roofs && n == 4 && house(xs, ys, h, cx, cy, ccw, party)) continue;
             for (int q = 0; q < n; q++) {
                 int j = q + 1 == n ? 0 : q + 1;
                 if (ccw) wall(xs[q], ys[q], xs[j], ys[j], h, cx, cy, V_BUILDING);
@@ -392,16 +427,119 @@ final class World3D implements Closeable {
             ear(xs, ys, n, b, ccw);
         }
         if (far) t.volFar = vols.isEmpty() ? 0 : vols.get(0).ni;
+        info = 0;
         int trees = 0, step = Math.max(1, (np + MAX_TREES - 1) / MAX_TREES);
         for (int i = 0; i < np; i++) {
             if (pk[i] == 1) {
+                info = 0;
                 box(px[i], py[i], 0, 130, 4, V_POLE);
                 box(px[i], py[i], 125, 175, 9, V_POLE);
             } else if (i % step == 0) { tree(px[i], py[i]); trees++; }
         }
         t.trees = trees;
+        t.solids = Arrays.copyOf(solid, nSolid);
         vols.addAll(forests);
         t.maxH = Math.max(t.maxH, 9);
+    }
+
+    private final int[] hx = new int[4], hy = new int[4];
+
+    /**
+     * Une maison (contour à 4 coins) : murs jusqu'à la gouttière et toit à deux pentes. Le faîte va d'un mur mitoyen à
+     * l'autre (maisons en rangée), sinon dans la longueur. Faux si ce n'est pas une maison : toit plat.
+     */
+    private boolean house(int[] xs, int[] ys, int h, int cx, int cy, boolean ccw, int party) {
+        if (h < 200 || h > 750) return false; // 4 à 15 m
+        for (int q = 0; q < 4; q++) { int j = ccw ? q : 3 - q; hx[q] = xs[j]; hy[q] = ys[j]; }
+        boolean[] w = new boolean[4];
+        for (int q = 0; q < 4; q++) w[ccw ? q : (6 - q) % 4] = (party >> q & 1) != 0;
+        double[] l = new double[4];
+        for (int q = 0; q < 4; q++) {
+            int a = (q + 3) % 4, b = (q + 1) % 4;
+            l[q] = Math.hypot(hx[b] - hx[q], hy[b] - hy[q]) * UNIT;
+            double la = Math.hypot(hx[a] - hx[q], hy[a] - hy[q]) * UNIT;
+            if (l[q] < 3 || la < 3) return false;
+            double c = ((double) (hx[b] - hx[q]) * (hx[a] - hx[q]) + (double) (hy[b] - hy[q]) * (hy[a] - hy[q])) * UNIT * UNIT / (l[q] * la);
+            if (Math.abs(c) > 0.35) return false; // angles trop loin de 90°
+        }
+        double e0 = (l[0] + l[2]) / 2, e1 = (l[1] + l[3]) / 2;
+        int p0 = (w[0] ? 1 : 0) + (w[2] ? 1 : 0), p1 = (w[1] ? 1 : 0) + (w[3] ? 1 : 0);
+        int g = p0 > p1 && e0 < 13 ? 0 : p1 > p0 && e1 < 13 ? 1 : e0 <= e1 ? 0 : 1; // les pignons sont les côtés g et g + 2
+        double span = g == 0 ? e0 : e1, run = g == 0 ? e1 : e0;
+        if (span < 4 || span > 13 || run > 32) return false;
+        double rise = Math.min(3.4, span * 0.38) / UNIT;
+        int eave = (int) (h - rise * 0.55), top = (int) (h + rise * 0.45);
+        for (int q = 0; q < 4; q++) wall(hx[q], hy[q], hx[(q + 1) % 4], hy[(q + 1) % 4], eave, cx, cy, V_BUILDING);
+        int a = g, b = g + 1, c = (g + 2) % 4, d = (g + 3) % 4;
+        int mx = (hx[a] + hx[b]) / 2, my = (hy[a] + hy[b]) / 2, nx = (hx[c] + hx[d]) / 2, ny = (hy[c] + hy[d]) / 2;
+        room(14);
+        gable(hx[a], hy[a], hx[b], hy[b], mx, my, eave, top, cx, cy);
+        gable(hx[c], hy[c], hx[d], hy[d], nx, ny, eave, top, cx, cy);
+        slope(hx[b], hy[b], hx[c], hy[c], nx, ny, mx, my, eave, top, cx, cy);
+        slope(hx[d], hy[d], hx[a], hy[a], mx, my, nx, ny, eave, top, cx, cy);
+        return true;
+    }
+
+    private void gable(int ax, int ay, int bx, int by, int mx, int my, int eave, int top, int cx, int cy) {
+        double dx = bx - ax, dy = by - ay, l = Math.max(1, Math.hypot(dx, dy));
+        int nx = (int) Math.round(dy / l * 127), ny = (int) Math.round(-dx / l * 127), o = cur.nv;
+        vert(ax, ay, eave, nx, ny, 0, V_BUILDING, cx, cy);
+        vert(bx, by, eave, nx, ny, 0, V_BUILDING, cx, cy);
+        vert(mx, my, top, nx, ny, 0, V_BUILDING, cx, cy);
+        cur.tri(o, o + 1, o + 2);
+    }
+
+    /** Une pente, de la gouttière (a → b) au faîte (c → d). */
+    private void slope(int ax, int ay, int bx, int by, int ex, int ey, int fx, int fy, int eave, int top, int cx, int cy) {
+        double dx = bx - ax, dy = by - ay, l = Math.max(1, Math.hypot(dx, dy)), ux = dy / l, uy = -dx / l;
+        double run = Math.max(1, -((fx - ax) * ux + (fy - ay) * uy)), up = top - eave, n = Math.hypot(run, up);
+        int nx = (int) Math.round(ux * up / n * 127), ny = (int) Math.round(uy * up / n * 127), nz = (int) Math.round(run / n * 127), o = cur.nv;
+        vert(ax, ay, eave, nx, ny, nz, V_ROOF, cx, cy);
+        vert(bx, by, eave, nx, ny, nz, V_ROOF, cx, cy);
+        vert(ex, ey, top, nx, ny, nz, V_ROOF, cx, cy);
+        vert(fx, fy, top, nx, ny, nz, V_ROOF, cx, cy);
+        cur.tri(o, o + 1, o + 2);
+        cur.tri(o, o + 2, o + 3);
+    }
+
+    /** Un feu est noté au milieu de la rue sur la carte : on le pose au bord, à droite. */
+    private void aside(int[] px, int[] py, int i) {
+        float x = px[i] * UNIT, y = py[i] * UNIT;
+        Foot f = foot(x, y, 1.5f, Double.NaN);
+        if (f == null) return;
+        float o = f.r.hw + 0.9f;
+        px[i] = Math.round((f.x + f.dy * o) / UNIT);
+        py[i] = Math.round((f.y - f.dx * o) / UNIT);
+    }
+
+    /** Point d'une route le plus proche d'un endroit, et direction de la route. */
+    private static final class Foot { Road r; float x, y, dx, dy; double d; }
+
+    /** @param head sens de marche voulu (°) : la direction rendue va dans ce sens ; NaN : sens de la route */
+    private Foot foot(float x, float y, float max, double head) {
+        Foot res = null;
+        double best = max, hx = Double.isNaN(head) ? 0 : Math.sin(Math.toRadians(head)), hy = Double.isNaN(head) ? 0 : Math.cos(Math.toRadians(head));
+        if (road == null) return null;
+        for (Road r : road) {
+            if (r.c > 5) continue;
+            for (int i = 1; i < r.n; i++) {
+                float ax = r.x[i - 1] - x, ay = r.y[i - 1] - y, sx = r.x[i] - r.x[i - 1], sy = r.y[i] - r.y[i - 1], l2 = sx * sx + sy * sy;
+                if (l2 < 0.04f) continue;
+                double t = Math.max(0, Math.min(1, -(ax * sx + ay * sy) / l2)), d = Math.hypot(ax + t * sx, ay + t * sy);
+                if (d >= best) continue;
+                double l = Math.sqrt(l2), dx = sx / l, dy = sy / l, c = dx * hx + dy * hy;
+                if (!Double.isNaN(head) && Math.abs(c) < 0.8) continue;
+                best = d;
+                if (res == null) res = new Foot();
+                res.r = r;
+                res.d = d;
+                res.x = (float) (r.x[i - 1] + t * sx);
+                res.y = (float) (r.y[i - 1] + t * sy);
+                res.dx = (float) (c < 0 ? -dx : dx);
+                res.dy = (float) (c < 0 ? -dy : dy);
+            }
+        }
+        return res;
     }
 
     private int[] ring = new int[128];
@@ -445,6 +583,8 @@ final class World3D implements Closeable {
 
     private static final class Road {
         Lanes.Way way;       // bandes connues (ou null)
+        int next0 = -1, next1 = -1;  // la route qui continue après chaque bout (2 × numéro + bout), ou -1
+        float h0, h1;                // demi-largeur à chaque bout : moyenne avec la suite, pour élargir en douceur
         float cut0 = -1, cut1 = -1; // marquage arrêté à cette distance des bouts (0 : simple rue de côté), -1 = habituelle
         boolean forward;     // points dans le même sens que dans le fichier des bandes
         int c, fl, lay, lanes, name; float hw, phase; float[] x, y; int n; }
@@ -477,8 +617,14 @@ final class World3D implements Closeable {
             if (r.c != C_PATH && r.c != C_STREAM && r.n > 2) { float[][] q = smooth(r.x, r.y, r.n); r.x = q[0]; r.y = q[1]; r.n = r.x.length; }
             if (r.name > 0 && r.name <= nn && r.c <= 5) label(t, r, names[r.name]);
         }
-        if (lanes != null) crossings(rs);
+        crossings(rs);
+        road = rs;
+        java.util.List<Object[]> feet = feet(t);
         for (Road r : rs) if (r.c <= 5 && lanes != null && (r.fl & F_ROUND) == 0) lanesOf(t, r);
+        for (Road r : rs) {
+            r.h0 = r.next0 < 0 ? r.hw : (r.hw + rs[r.next0 >> 1].hw) / 2;
+            r.h1 = r.next1 < 0 ? r.hw : (r.hw + rs[r.next1 >> 1].hw) / 2;
+        }
         Mesh m = new Mesh(16), k = new Mesh(16);
         for (int pass = 0; pass < 4; pass++) {
             for (Road r : rs) if (pass(r) == pass && m.nv < 52000) {
@@ -493,13 +639,15 @@ final class World3D implements Closeable {
                 }
                 int col = r.c == C_STREAM ? L_WATER : r.c == C_PATH ? L_PATH : !road ? L_RAIL
                         : (r.fl & F_TUNNEL) != 0 ? L_TUNNEL : r.c == 0 ? L_MOTORWAY : L_ROAD;
-                ribbon(m, r.x, r.y, r.n, r.hw, col, road && (r.fl & F_BRIDGE) == 0 || (r.fl & F_J0) != 0,
+                if (r.h0 != r.hw || r.h1 != r.hw) taper(m, r, col);
+                else ribbon(m, r.x, r.y, r.n, r.hw, col, road && (r.fl & F_BRIDGE) == 0 || (r.fl & F_J0) != 0,
                         road && (r.fl & F_BRIDGE) == 0 || (r.fl & F_J1) != 0, 0);
             }
             t.lineEnd[pass] = m.ni;
         }
         for (int pass = 1; pass < 4; pass += 2) {
             for (Road r : rs) if (r.c <= 4 && pass(r) == pass && k.nv < 52000) marks(k, r);
+            for (Object[] f : feet) if (pass(((Foot) f[0]).r) == pass && k.nv < 57000) painted(k, (Foot) f[0], (Marks.Mark) f[1]);
             t.markEnd[pass / 2] = k.ni;
         }
         t.lineV = m.vb();
@@ -610,6 +758,11 @@ final class World3D implements Closeable {
 
     /** Bande le long d'une ligne, avec des angles nets s'ils sont doux, arrondis s'ils sont serrés. */
     static void ribbon(Mesh m, float[] x, float[] y, int n, float hw, int col, boolean cap0, boolean cap1, float along, float unit) {
+        ribbon(m, x, y, n, hw, null, col, cap0, cap1, along, unit);
+    }
+
+    /** ws : demi-largeur à chaque point (null : hw partout). */
+    static void ribbon(Mesh m, float[] x, float[] y, int n, float hw, float[] ws, int col, boolean cap0, boolean cap1, float along, float unit) {
         int pl = -1, pr = -1;
         double pdx = 0, pdy = 0;
         float s = along;
@@ -618,6 +771,7 @@ final class World3D implements Closeable {
             if (l < 0.02) continue;
             dx /= l;
             dy /= l;
+            if (ws != null) hw = ws[i];
             if (pl < 0) {
                 if (cap0) disc(m, x[i], y[i], hw, col, s, unit);
                 pl = m.nv;
@@ -651,6 +805,7 @@ final class World3D implements Closeable {
             s += (float) l;
         }
         if (pl < 0) return;
+        if (ws != null) hw = ws[n - 1];
         int a = m.nv;
         lv(m, x[n - 1], y[n - 1], -pdy, pdx, hw, 1, col, s, unit);
         lv(m, x[n - 1], y[n - 1], pdy, -pdx, hw, -1, col, s, unit);
@@ -682,18 +837,19 @@ final class World3D implements Closeable {
         for (int i = 0; i < rs.length; i++) {
             Road r = rs[i];
             if (r.c > 6) continue;
-            if ((r.fl & F_J0) != 0) end(ends, r.x[0], r.y[0], 2 * i);
-            if ((r.fl & F_J1) != 0) end(ends, r.x[r.n - 1], r.y[r.n - 1], 2 * i + 1);
+            end(ends, r.x[0], r.y[0], 2 * i);
+            end(ends, r.x[r.n - 1], r.y[r.n - 1], 2 * i + 1);
         }
         for (java.util.ArrayList<Integer> l : ends.values()) {
             for (int a : l) {
                 Road r = rs[a >> 1];
-                if (r.c > 4) continue;
                 float hw = 0;
                 int same = -1;
                 double best = -0.8; // la suite de la route : en face, à 35° près
                 for (int b : l) if (b != a && rs[b >> 1].c <= r.c + 1) { double c = turn(r, a & 1, rs[b >> 1], b & 1); if (c < best) { best = c; same = b; } }
                 if (same < 0) continue;
+                if (Math.abs(rs[same >> 1].hw - r.hw) < 4 && (r.fl & F_ROUND) == 0 && (rs[same >> 1].fl & F_ROUND) == 0) { if ((a & 1) == 0) r.next0 = same; else r.next1 = same; }
+                if (r.c > 4) continue;
                 for (int b : l) {
                     Road q = rs[b >> 1];
                     if (b != a && b != same && q.c <= Math.max(4, Math.min(5, r.c + 1))) hw = Math.max(hw, q.hw + 3);
@@ -701,6 +857,88 @@ final class World3D implements Closeable {
                 if ((a & 1) == 0) r.cut0 = hw; else r.cut1 = hw;
             }
         }
+    }
+
+    private Road[] road;   // routes de la case en cours (telles que dans le fichier)
+
+    /** Marquages de cette case, chacun posé sur sa route (avant le décalage des chaussées). */
+    private java.util.List<Object[]> feet(Tile t) {
+        ArrayList<Object[]> res = new ArrayList<>();
+        Marks ms = marks;
+        if (ms == null) return res;
+        for (Marks.Mark k : ms.in(t.iy * DLAT, t.ix * DLON, (t.iy + 1) * DLAT, (t.ix + 1) * DLON)) {
+            Foot f = foot((float) ((k.lon - t.ix * DLON) * kx(t.iy)), (float) ((k.lat - t.iy * DLAT) * KY), 1.2f, k.head);
+            if (f != null && (f.r.fl & F_TUNNEL) == 0) res.add(new Object[]{f, k});
+        }
+        return res;
+    }
+
+    /** Passage pour piétons (bandes blanches), ligne d'arrêt, ou triangles « cédez le passage ». */
+    private static void painted(Mesh m, Foot f, Marks.Mark k) {
+        Road r = f.r;
+        float half = r.hw - 0.45f, dx = f.dx, dy = f.dy; // (dx, dy) : sens de la marche ; à droite : (dy, -dx)
+        float off = r.way == null ? 0 : (float) ((dx * (r.x[r.n - 1] - r.x[0]) + dy * (r.y[r.n - 1] - r.y[0]) > 0 ? 1 : -1) * (r.forward ? r.way.off : -r.way.off));
+        if (Math.abs(off) <= 0.4f) off = 0;
+        float cx = f.x + dy * off, cy = f.y - dx * off;
+        if (k.kind == Marks.CROSSING) {
+            // la chaussée d'abord (le marquage de la route s'interrompt), puis les bandes
+            bar(m, cx, cy, dx, dy, 0, 0, half, 2.1f, r.c == 0 ? L_MOTORWAY : L_ROAD);
+            int n = Math.max(2, Math.round(2 * half / 1.0f));
+            float step = 2 * half / n;
+            for (int i = 0; i < n; i++) bar(m, cx, cy, dx, dy, -half + (i + 0.5f) * step, 0, step * 0.27f, 1.5f, L_MARK);
+            return;
+        }
+        // de l'axe de la rue jusqu'au bord droit
+        float left = (r.fl & F_ONEWAY) != 0 ? -half : 0, right = half;
+        if (r.way != null && !r.way.oneway) {
+            Lanes.Way w = r.way;
+            boolean fw = (dx * (r.x[r.n - 1] - r.x[0]) + dy * (r.y[r.n - 1] - r.y[0]) > 0) == r.forward;
+            int mine = fw ? w.f : w.b, other = fw ? w.b : w.f, all = mine + other + w.m;
+            if (mine > 0) left = (float) ((-all / 2.0 + other + w.m) * w.lw) + 0.15f;
+        }
+        if (k.kind != Marks.YIELD) { bar(m, cx, cy, dx, dy, (left + right) / 2, -0.4f, (right - left) / 2, 0.22f, L_MARK); return; }
+        for (float x = left + 0.35f; x < right - 0.2f; x += 0.75f) { // pointe vers le conducteur
+            int a = m.nv;
+            float px = cx + dy * x, py = cy - dx * x;
+            lv(m, px, py, dy, -dx, 0.24f, 1, L_MARK, 0, UNIT);
+            lv(m, px, py, -dy, dx, 0.24f, -1, L_MARK, 0, UNIT);
+            lv(m, px - dx * 0.6f, py - dy * 0.6f, 0, 0, 0.24f, 0, L_MARK, 0, UNIT);
+            m.tri(a, a + 1, a + 2);
+        }
+    }
+
+    /** Rectangle peint : à x m à droite et y m devant, demi-largeur hw (en travers), demi-longueur hl. */
+    private static void bar(Mesh m, float cx, float cy, float dx, float dy, float x, float y, float hw, float hl, int col) {
+        float px = cx + dy * x + dx * y, py = cy - dx * x + dy * y;
+        ribbon(m, new float[]{px - dx * hl, px + dx * hl}, new float[]{py - dy * hl, py + dy * hl}, 2, hw, col, false, false, 0);
+    }
+
+    /** Chaussée qui change de largeur en douceur près de ses bouts. */
+    private static void taper(Mesh m, Road r, int col) {
+        float[] cum = new float[r.n];
+        for (int i = 1; i < r.n; i++) cum[i] = cum[i - 1] + (float) Math.hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1]);
+        float len = cum[r.n - 1], run = Math.min(16, len * 0.48f);
+        if (len < 0.5f) { ribbon(m, r.x, r.y, r.n, r.hw, col, true, true, 0); return; }
+        float[] at = new float[r.n + 8];
+        int n = 0, add = 0;
+        float[] extra = {run * 0.33f, run * 0.67f, run, len - run, len - run * 0.67f, len - run * 0.33f};
+        for (int i = 0; i < r.n; i++) {
+            while (add < 6 && extra[add] < cum[i] - 0.05f) { if (n == 0 || extra[add] > at[n - 1] + 0.05f) at[n++] = extra[add]; add++; }
+            at[n++] = cum[i];
+        }
+        float[] x = new float[n], y = new float[n], w = new float[n];
+        int k = 0;
+        for (int i = 0; i < n; i++) {
+            while (k + 2 < r.n && cum[k + 1] < at[i]) k++;
+            float l = cum[k + 1] - cum[k], u = l < 1e-4f ? 0 : Math.max(0, Math.min(1, (at[i] - cum[k]) / l));
+            x[i] = r.x[k] + u * (r.x[k + 1] - r.x[k]);
+            y[i] = r.y[k] + u * (r.y[k + 1] - r.y[k]);
+            float a = Math.min(1, at[i] / run), b = Math.min(1, (len - at[i]) / run);
+            a = a * a * (3 - 2 * a);
+            b = b * b * (3 - 2 * b);
+            w[i] = r.hw + (r.h0 - r.hw) * (1 - a) + (r.h1 - r.hw) * (1 - b);
+        }
+        ribbon(m, x, y, n, r.hw, w, col, true, true, 0, UNIT);
     }
 
     private static void end(java.util.HashMap<Long, java.util.ArrayList<Integer>> m, float x, float y, int id) {

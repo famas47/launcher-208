@@ -277,7 +277,7 @@ final class MiniMap {
     /** Le mouvement de la vue 3D, calculé sur son fil de dessin, au rythme de l'écran. */
     private final Drive3D.Source source = new Drive3D.Source() {
         private final double[] now = new double[5];
-        private double lastMs;
+        private double lastMs, skyMs = -1e9;
 
         @Override public boolean advance(double ms, Render3D.View v) {
             Glide g = glide;
@@ -295,6 +295,11 @@ final class MiniMap {
             v.night = night();
             String st = App.I.loc.street;
             v.street = st == null ? "" : st;
+            if (ms - skyMs > 10000 || ms < skyMs) { skyMs = ms; sky(v); }
+            // feux stop : la voiture ralentit nettement (ils restent allumés à l'arrêt, jusqu'au redémarrage)
+            double ac = App.I.trend.ready() ? App.I.trend.accel(ms) : 0;
+            if (v.mps > 1 && ac < -0.9) v.brake = true;
+            else if (v.mps > 0.5 && ac > -0.4) v.brake = false;
             Nav nav = App.I.nav;
             v.routeAlong = v.turnM = -1;
             if (nav.active && nav.version == routeVersion) {
@@ -308,6 +313,32 @@ final class MiniMap {
             return busy;
         }
     };
+
+    /** Soleil et météo pour la vue 3D (seulement si l'heure et la météo sont connues). */
+    private static void sky(Render3D.View v) {
+        try {
+            long t = Clock.gpsNow();
+            if (t <= 0) t = Net.realKnown() ? Net.realNow() : Clock.suspicious() ? -1 : System.currentTimeMillis();
+            if (testSun != null) { v.sunAz = testSun[0]; v.sunEl = testSun[1]; }
+            else if (t > 0) {
+                double[] s = Sun.position(t, v.lat, v.lon);
+                v.sunAz = s[0];
+                v.sunEl = s[1];
+            } else v.sunAz = v.sunEl = Double.NaN;
+            Weather w = App.I.weather;
+            int c = testWeather >= 0 ? testWeather : w.has() && w.fresh() ? w.code() : -1;
+            v.rain = c >= 51 && c <= 57 ? 0.45f : c == 61 || c == 80 || c == 66 ? 0.6f : c == 63 || c == 81 || c == 67 ? 0.8f : c == 65 || c == 82 || c >= 95 ? 1 : 0;
+            v.snow = c == 71 || c == 85 ? 0.7f : c >= 73 && c <= 77 || c == 86 ? 1 : 0;
+            v.fog = c == 45 || c == 48 ? 1 : v.snow > 0.9f ? 0.25f : 0;
+            v.cloud = c <= 0 ? 0 : c == 1 ? 0.1f : c == 2 ? 0.35f : c == 3 ? 0.8f : 1;
+        } catch (Throwable t) {
+            CrashLog.soft("ciel de la vue 3D", t);
+        }
+    }
+
+    /** Ciel imposé (tests) : soleil {direction, hauteur}, code météo. */
+    static volatile double[] testSun;
+    static volatile int testWeather = -1;
 
     void setHeadingListener(HeadingListener l) { headingListener = l; }
 
@@ -455,7 +486,7 @@ final class MiniMap {
 
     /** Position GPS telle quelle. */
     private void raw(Fix f) {
-        if (three != null) three.render().setNear(null, null, 0);
+        if (three != null) { three.render().setNear(null, null, 0); three.render().setAhead(null, null); }
         glide.onFix(f.t, f.lat, f.lon, f.mps, f.measured, f.bearing, f.bearingOk, null, null, false, 0, f.lag, f.accel, Double.NaN);
     }
 
@@ -467,6 +498,7 @@ final class MiniMap {
         nav.matched(o.lat, o.lon, o.head, f.mps, o.onRoute, same, o.limit);
         glide.onFix(f.t, o.lat, o.lon, f.mps, true, o.head, true, o.pathLat, o.pathLon, o.onRoute, o.start, f.lag, f.accel, o.gate);
         if (three != null) {
+            three.render().setAhead(o.pathLat, o.pathLon);
             if (same && o.onRoute) three.render().setNear(o.pathLat, o.pathLon, o.jump);
             else three.render().setNear(null, null, 0);
         }
@@ -474,7 +506,7 @@ final class MiniMap {
 
     /** Sans les données de navigation : collage sur la route de la carte (ou sur l'itinéraire). */
     private void place(Fix f, RoadSnap.Result res) {
-        if (three != null) three.render().setNear(null, null, 0);
+        if (three != null) { three.render().setNear(null, null, 0); three.render().setAhead(res == null ? null : res.pathLat, res == null ? null : res.pathLon); }
         // navigation en cours : la voiture suit l'itinéraire prévu (elle tourne là où il tourne)
         // (d'après la position GPS elle-même : une autre route toute proche ne « vole » pas la voiture)
         double[][] np = f.mps >= Glide.STOP_MPS ? App.I.nav.pathAhead(f.lat, f.lon, aheadM(f.mps), f.bearingOk ? f.bearing : Double.NaN) : null;

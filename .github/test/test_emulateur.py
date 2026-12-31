@@ -955,6 +955,7 @@ if os.path.exists(V3D):
     # navigation et trajet simulé en 3D, jour puis nuit
     for nuit in (0, 1):
         hook(theme=2 if nuit else 1)
+        hook(meteo=63 if nuit else 0)  # nuit : sous la pluie ; jour : coucher de soleil pour les deux dernières images
         time.sleep(2)
         hook(nav_chercher='gare de mons' if nuit else 'hopital mons')
         time.sleep(3)
@@ -973,6 +974,8 @@ if os.path.exists(V3D):
             if n < 4 and time.time() - t0 > 10 + n * 12:
                 shot('52-3d-trajet-%s-%d' % ('nuit' if nuit else 'jour', n + 1), 0)
                 n += 1
+                if n == 2 and not nuit:
+                    hook(soleil=2, soleil_az=300)
                 if n == 3:
                     stats3d('en route')
             m = re.findall(r'(simu (?:fin|arrêté|remplacé).*)', adb('logcat -d -s Test208:I'))
@@ -990,8 +993,9 @@ if os.path.exists(V3D):
         hook(vitesse=-1)
         time.sleep(1)
     hook(theme=1)
+    hook(meteo=73, soleil=25, soleil_az=200)  # neige, cran par cran
     # crans de qualité plus bas
-    for cran in (1, 3):
+    for cran in (1, 2, 4):
         hook(**{'3d_cran': cran, '3d': 1})
         time.sleep(1)
         hook(vitesse=40)
@@ -1000,6 +1004,7 @@ if os.path.exists(V3D):
         hook(vitesse=-1)
         time.sleep(1)
     hook(**{'3d_cran': 0, '3d': 1})
+    hook(meteo=3)
     # mémoire : 12 ouvertures et fermetures
     m0 = memory('avant 12 ouvertures de la vue 3D')
     for k in range(12):

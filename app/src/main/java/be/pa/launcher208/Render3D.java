@@ -32,6 +32,9 @@ final class Render3D {
         double turnM = -1;      // distance jusqu'à la prochaine manœuvre
         boolean night;
         String street = "";    // rue où l'on roule : son nom est déjà affiché ailleurs
+        double sunAz = Double.NaN, sunEl = Double.NaN; // soleil : direction et hauteur (°), NaN si l'heure est inconnue
+        float rain, snow, fog, cloud; // météo, de 0 à 1
+        boolean brake;         // la voiture freine
     }
 
     /** Itinéraire à dessiner. */
@@ -60,6 +63,18 @@ final class Render3D {
     private volatile Dest dest;
     private static final class Dest { double lat, lon; String name; }
 
+    /** Effets : 2 tout, 1 sans les plus lourds (fenêtres, pluie), 0 aucun. Choisi par Drive3D selon la puce. */
+    volatile int effects = 2;
+
+    private volatile Near ahead;
+
+    /** La route devant la voiture, avec ou sans navigation (null : inconnue) : rien ne doit la cacher. */
+    void setAhead(double[] lat, double[] lon) {
+        Near q = null;
+        if (lat != null && lat.length > 2) { q = new Near(); q.lat = lat; q.lon = lon; }
+        ahead = q;
+    }
+
     /** Arrivée de la navigation (ou null). Peut être appelé de n'importe quel fil. */
     void setDest(String name, double lat, double lon) {
         Dest d = null;
@@ -85,7 +100,7 @@ final class Render3D {
         boolean ready;
         double bornMs = -1;
         float ox, oy, dist;                 // position du coin par rapport à la voiture, distance
-        boolean seen;
+        boolean seen, ghost;                // ghost : contient de quoi cacher la route
         int groundN;
     }
 
@@ -299,12 +314,86 @@ final class Render3D {
     private final float[] pal = new float[72], sky = new float[12];
     private float nightMix = -1;
 
-    private void palette(boolean night) {
-        float to = night ? 1 : 0;
-        if (nightMix == to) return;
+    /** Changements en douceur : crépuscule, pluie, neige, brouillard, nuages, freins, voiture en mouvement. */
+    private final float[] now = new float[7];
+    private static final int DUSK = 0, RAIN = 1, SNOW = 2, FOG_ = 3, CLOUD = 4, BRAKE = 5, MOVE = 6;
+    private boolean settling;
+    private double palMs;
+    private final double[] sun = {-0.62, -0.60, 0.50, 0.863}; // direction du soleil, longueur des ombres
+
+    private void toward(int i, float to, double dt, double speed) {
+        if (nightMix < 0) now[i] = to;
+        if (now[i] == to) return;
+        float st = (float) (dt * speed);
+        now[i] = now[i] < to ? Math.min(to, now[i] + st) : Math.max(to, now[i] - st);
+        settling |= now[i] != to;
+    }
+
+    private static float unit(float x) { return x >= 0 && x <= 1 ? x : x > 1 ? 1 : 0; }
+
+    private void palette(View v) {
+        double dt = palMs == 0 ? 0 : Math.max(0, Math.min(0.2, (v.timeMs - palMs) / 1000));
+        palMs = v.timeMs;
+        settling = false;
+        boolean known = !Double.isNaN(v.sunAz) && !Double.isNaN(v.sunEl);
+        // lever et coucher : de 8° sous l'horizon à 10° au-dessus
+        toward(DUSK, known ? unit((float) (1.15 - Math.abs(v.sunEl - 1) / 8)) : 0, dt, 0.8);
+        toward(RAIN, unit(v.rain), dt, 0.5);
+        toward(SNOW, unit(v.snow), dt, 0.5);
+        toward(FOG_, unit(v.fog), dt, 0.4);
+        toward(CLOUD, unit(v.cloud), dt, 0.5);
+        toward(BRAKE, v.brake ? 1 : 0, dt, v.brake ? 9 : 5);
+        toward(MOVE, v.mps > 0.7 ? 1 : 0, dt, 1.5);
+        if (known && v.sunEl > -3) {
+            double a = Math.toRadians(v.sunAz);
+            sun[0] = Math.sin(a) * 0.863;
+            sun[1] = Math.cos(a) * 0.863;
+            sun[3] = Math.max(0.55, Math.min(1.25, 0.6 / Math.tan(Math.toRadians(Math.max(8, v.sunEl)))));
+        } else { sun[0] = -0.62; sun[1] = -0.60; sun[3] = 0.863; }
+        float to = v.night ? 1 : 0;
+        if (nightMix == to && !settling && !moved && lastDusk == now[DUSK]) return;
+        moved = settling;
+        lastDusk = now[DUSK];
         nightMix = nightMix < 0 ? to : to > nightMix ? Math.min(1, nightMix + 0.04f) : Math.max(0, nightMix - 0.04f);
         for (int i = 0; i < 24; i++) mix(pal, i, DAY[i], NIGHT[i]);
         for (int i = 0; i < 4; i++) mix(sky, i, DAY2[i], NIGHT2[i]);
+        for (int i = 0; i < 2; i++) mix(roof, i, ROOF_DAY[i], ROOF_NIGHT[i]);
+        float n = nightMix, d = now[DUSK] * (1 - 0.7f * now[CLOUD]), c = now[CLOUD], w = now[RAIN], sn = now[SNOW];
+        // ciel : nuages, puis lever ou coucher de soleil
+        blend(sky, 0, 0xD6DBE1, 0x1C222C, c * 0.75f);
+        blend(sky, 1, 0xA9B4C1, 0x11161F, c * 0.8f);
+        blend(sky, 0, 0xF7CDA6, 0x5E4150, d * 0.85f);
+        blend(sky, 1, 0x7C9FD6, 0x18203C, d * 0.8f);
+        for (int i = 0; i < 24; i++) {
+            if (i == 12 || i == 13) continue; // marquages et itinéraire gardent leur couleur
+            // lumière chaude au crépuscule, sol mouillé plus sombre
+            float wet = 1 - w * (i == 9 || i == 15 || i == 14 ? 0.16f : i < 8 ? 0.06f : 0.03f);
+            pal[i * 3] *= (1 + 0.05f * d) * wet;
+            pal[i * 3 + 1] *= (1 - 0.03f * d) * wet;
+            pal[i * 3 + 2] *= (1 - 0.10f * d) * wet;
+            boolean top = i == 20 || i == 21 || i == 22 || i == 17 || i == 18;
+            if (i < 4 || i == 5 || i == 8 || top) blend(pal, i, 0xF6F8FB, 0x5C677C, sn * (i == 17 || i == 18 ? 0.45f : 0.8f));
+            else if (i == 9 || i == 15) blend(pal, i, 0xE3E7EC, 0x4A5466, sn * 0.45f);
+        }
+        for (int i = 0; i < 2; i++) blend(roof, i, 0xF6F8FB, 0x5C677C, sn * 0.85f);
+    }
+
+    private boolean moved = true;
+    private float lastDusk = -1;
+    private final float[] roof = new float[6];
+    /** Tuiles, ardoises. */
+    private static final int[] ROOF_DAY = {0xD0A895, 0xA9B0BB}, ROOF_NIGHT = {0x57444A, 0x3D4656};
+    /** Teintes des façades : brique claire, sable, blanc, gris (le blanc des murs est multiplié). */
+    private static final float[] TINT = {0.985f, 0.885f, 0.83f, 1.01f, 0.965f, 0.895f, 1.02f, 1.02f, 1.02f, 0.94f, 0.965f, 1.0f};
+
+    /** Mélange une couleur de o vers a (jour) ou b (nuit). */
+    private void blend(float[] o, int i, int a, int b, float k) {
+        if (k <= 0) return;
+        for (int q = 0; q < 3; q++) {
+            int s = 16 - 8 * q;
+            float to = ((a >> s & 255) * (1 - nightMix) + (b >> s & 255) * nightMix) / 255f;
+            o[i * 3 + q] += (to - o[i * 3 + q]) * Math.min(1, k);
+        }
     }
 
     private void mix(float[] o, int i, int a, int b) {
@@ -336,8 +425,10 @@ final class Render3D {
             + "vec2 p=c+n*o;vD=vec3(aS.x*o/px,h/px,(aW.y*.1-uL.w)*.1);vP=p/uR;"
             + "vC=mix(uPal[int(aS.y+.5)],uCol.rgb,uCol.a);gl_Position=uM*vec4(p,0.,1.);}";
     private static final String LINE_F = HEAD + FOG + "varying vec3 vC;varying vec2 vP;varying vec3 vD;varying float vA;uniform float uCut;"
-            + "void main(){float a=clamp(vD.y-abs(vD.x)+.5,0.,1.)*vA;float f=fog(vP);if(uCut>.5){a*=clamp(vD.z*4.,0.,1.)*(1.-f);f=0.;}"
-            + "gl_FragColor=vec4(mix(vC,uFog,f),a);}";
+            + "void main(){float a=clamp(vD.y-abs(vD.x)+.5,0.,1.)*vA;float f=fog(vP);vec3 c=vC;"
+            // itinéraire : bord un peu plus foncé, comme un ruban posé sur la route
+            + "if(uCut>.5){a*=clamp(vD.z*4.,0.,1.)*(1.-f);f=0.;float b=abs(vD.x)/max(vD.y,.01);c*=1.-.30*smoothstep(.74,.86,b);}"
+            + "gl_FragColor=vec4(mix(c,uFog,f),a);}";
 
     // Volumes. uK : direction de la caméra (x, y), recul, pousse des nouvelles cases.
     private static final String VOL_HEAD = "attribute vec4 aP;attribute vec2 aC;attribute vec4 aN;uniform mat4 uM;uniform vec4 uO;uniform vec4 uK;"
@@ -345,31 +436,70 @@ final class Render3D {
             // ce qui se trouverait entre la caméra et la voiture s'aplatit en douceur
             + "float low(vec2 c){float a=dot(c,uK.xy),b=abs(dot(c,vec2(uK.y,-uK.x)));"
             + "return mix(.06,1.,max(smoothstep(9.,24.,b),smoothstep(6.,26.,a)));}\n";
-    private static final String VOL_V = VOL_HEAD + "uniform vec3 uPal[8];uniform vec3 uFog;uniform vec4 uS;varying vec3 vC;varying vec4 vW;"
-            + "void main(){vec2 p=aP.xy*uO.z+uO.xy;vec2 c=aC*uO.z+uO.xy;float lo=low(c);float z=aP.z*uO.z*uK.w*lo;if(aP.w>1.5)p=c+(p-c)*lo;"
-            + "vec3 n=aN.xyz;float l=max(dot(n,uS.xyz),0.);float top=step(.9,n.z);int k=int(aP.w+.5);"
-            + "vec3 b=mix(uPal[k],uPal[k+4],max(top,step(1.5,aP.w)*step(aP.w,2.5)*max(n.z,0.)));"
+    /** Sorte (0 mur, 1 forêt, 2 arbre, 3 poteau, 4 toit), rayon et hauteur du bâtiment, rangés ensemble dans aP.w. */
+    private static final String KIND = "float k=mod(aP.w+.5,8.);k=floor(k);";
+    private static final String VOL_V = "#define FX 0\n" + VOL_HEAD + "uniform vec3 uPal[8];uniform vec3 uRoof[2];uniform vec3 uTint[4];uniform vec3 uFog;uniform vec4 uS;"
+            + "uniform float uG;uniform vec2 uW[5];uniform vec3 uC;varying vec4 vC;varying vec4 vW;\n#if FX>1\nvarying vec3 vT;\n#endif\n"
+            // ce bâtiment (centre c, rayon r, hauteur h) est-il entre la caméra et la route devant la voiture ?
+            + "float hide(vec2 c,float r,float h){float f=0.;vec2 e=c-uC.xy;for(int i=0;i<5;i++){vec2 d=uW[i]-uC.xy;float L=length(d);float a=dot(e,d)/L;"
+            + "float b=abs(e.x*d.y-e.y*d.x)/L;float ray=uC.z*(1.-(a+r*.6)/L);"
+            + "f=max(f,(1.-smoothstep(r*.6,r+2.5,b))*smoothstep(0.,2.5,h-ray)*(1.-smoothstep(L-3.,L+r*.3,a))*step(0.,a));}return f;}\n"
+            + "void main(){" + KIND + "vec2 p=aP.xy*uO.z+uO.xy;vec2 c=aC*uO.z+uO.xy;float al=1.;"
+            + "if(uG>-.5){float r=mod(floor(aP.w/8.),64.),h=floor(aP.w/512.)*2.;float f=r>0.?hide(c,r,h):0.;al=1.-.80*f;"
+            + "if(abs(step(.02,f)-uG)>.5){vC=vec4(0.);vW=vec4(0.);\n#if FX>1\nvT=vec3(0.);\n#endif\ngl_Position=vec4(2.,2.,2.,1.);return;}}"
+            + "float lo=low(c);float z=aP.z*uO.z*uK.w*lo;if(k>1.5&&k<3.5)p=c+(p-c)*lo;"
+            + "vec3 n=aN.xyz;float l=max(dot(n,uS.xyz),0.);float top=step(.9,n.z)*step(k,3.5);int i=int(k+.5);"
+            + "vec3 b;if(k>3.5)b=mix(uRoof[1],uRoof[0],smoothstep(-.35,-.05,aN.w))*(.95+.1*fract(aN.w*7.3));"
+            + "else{b=mix(uPal[i],uPal[i+4],max(top,step(1.5,k)*step(k,2.5)*max(n.z,0.)));"
+            + "if(k<.5)b*=mix(uTint[int(clamp(floor((aN.w+1.)*2.),0.,3.))],vec3(1.),top)*(.98+.04*fract(aN.w*9.1));else if(k<2.5)b*=.93+.12*fract(aN.w*5.7);}"
             // pied des murs un peu plus sombre : les bâtiments sont posés, pas flottants
             + "float sh=.74+.26*l+.07*min(aP.z*uO.z*.12,1.);b*=mix(vec3(sh*.97,sh*.985,sh*1.02),vec3(1.),top);"
-            + "float d=clamp((length(p)/uR-.42)*1.95,0.,1.);vC=b;d=d*d*(3.-2.*d);"
+            + "float d=clamp((length(p)/uR-.42)*1.95,0.,1.);vC=vec4(b,al);d=d*d*(3.-2.*d);"
             // étages : une ligne discrète tous les 3 m, seulement de près (vW : hauteur, force, brume)
-            + "float q=length(p-vec2(-uK.x,-uK.y)*uK.z);vW=vec4(aP.z*uO.z/3.,(1.-top)*step(aP.w,.5)*clamp(1.6-q/90.,0.,1.),d,q);gl_Position=uM*vec4(p,z,1.);}";
-    private static final String VOL_F = HEAD + "varying vec3 vC;varying vec4 vW;uniform vec3 uFog;uniform float uPx;"
-            + "void main(){vec3 c=vC;float e=.045+vW.w*uPx,f=fract(vW.x);"
-            + "c*=1.-.07*vW.y*(1.-smoothstep(e*.4,e*1.4,abs(f-.5)));gl_FragColor=vec4(mix(c,uFog,vW.z),1.);}";
+            + "float q=length(p-uC.xy);vW=vec4(aP.z*uO.z/3.,(1.-top)*step(k,.5)*clamp(1.6-q/90.,0.,1.),d,q);"
+            + "\n#if FX>1\nvT=vec3(dot(aP.xy*uO.z,vec2(-n.y,n.x))/2.7,floor(aN.w*127.),(1.-top)*step(k,.5)*clamp(1.5-q/120.,0.,1.));\n#endif\n"
+            + "gl_Position=uM*vec4(p,z,1.);}";
+    private static final String VOL_F = "#define FX 0\n" + HEAD + "varying vec4 vC;varying vec4 vW;uniform vec3 uFog;uniform float uPx;"
+            + "\n#if FX>1\nvarying vec3 vT;uniform vec4 uWin;uniform vec3 uLit;\n#endif\n"
+            + "void main(){vec3 c=vC.rgb;float e=.045+vW.w*uPx,f=fract(vW.x);"
+            + "\n#if FX>1\n"
+            // fenêtres : reflets discrets le jour, quelques-unes allumées la nuit
+            + "if(vT.z>.01){float s=.03+vW.w*uPx*1.2;float wx=abs(fract(vT.x)-.5),wy=abs(f-.52);"
+            + "float w=(1.-smoothstep(.19-s,.19+s,wx))*(1.-smoothstep(.23-s,.23+s,wy))*vT.z;"
+            + "float h=fract(sin(dot(vec3(floor(vT.x),floor(vW.x),floor(vT.y+.5)),vec3(12.99,78.23,3.71)))*437.58);"
+            + "float on=step(.70,h)*uWin.w;c=mix(c,mix(uWin.rgb,uLit*(.75+.8*(h-.7)),on),w*mix(.42,.85,on));}else\n#endif\n"
+            + "c*=1.-.07*vW.y*(1.-smoothstep(e*.4,e*1.4,abs(f-.5)));gl_FragColor=vec4(mix(c,uFog,vW.z),vC.a);}";
     // Ombre : le même bâtiment, couché sur le sol dans la direction du soleil
     private static final String SHADOW_V = VOL_HEAD + "uniform vec2 uSh;varying vec2 vP;"
-            + "void main(){vec2 p=aP.xy*uO.z+uO.xy;vec2 c=aC*uO.z+uO.xy;float lo=low(c);float z=aP.z*uO.z*uK.w*lo;if(aP.w>1.5)p=c+(p-c)*lo;p+=uSh*z;vP=p/uR;gl_Position=uM*vec4(p,0.,1.);}";
+            + "void main(){" + KIND + "vec2 p=aP.xy*uO.z+uO.xy;vec2 c=aC*uO.z+uO.xy;float lo=low(c);float z=aP.z*uO.z*uK.w*lo;if(k>1.5&&k<3.5)p=c+(p-c)*lo;p+=uSh*z;vP=p/uR;gl_Position=uM*vec4(p,0.,1.);}";
     private static final String SHADOW_F = HEAD + FOG + "varying vec2 vP;uniform vec4 uCol;"
             + "void main(){gl_FragColor=vec4(uCol.rgb,uCol.a*(1.-fog(vP)));}";
 
-    private static final String SKY_V = "attribute vec2 aP;uniform float uH;varying float vY;void main(){vY=(aP.y-uH);gl_Position=vec4(aP,0.,1.);}";
-    private static final String SKY_F = HEAD + "varying float vY;uniform vec3 uFog;uniform vec3 uTop;"
-            + "void main(){float t=clamp((vY-.02)*1.5,0.,1.);gl_FragColor=vec4(mix(uFog,uTop,t*(2.-t)),1.);}";
+    private static final String SKY_V = "attribute vec2 aP;uniform float uH;varying float vY;varying vec2 vP;void main(){vY=(aP.y-uH);vP=aP;gl_Position=vec4(aP,0.,1.);}";
+    // uSun : place à l'écran, force, format de l'écran
+    private static final String SKY_F = HEAD + "varying float vY;varying vec2 vP;uniform vec3 uFog;uniform vec3 uTop;uniform vec4 uSun;"
+            + "void main(){float t=clamp((vY-.02)*1.5,0.,1.);vec3 c=mix(uFog,uTop,t*(2.-t));"
+            + "if(uSun.z>0.){vec2 d=(vP-uSun.xy)*vec2(uSun.w,1.);float r=length(d);c=mix(c,vec3(1.,.70,.40),uSun.z*.8*exp(-r*1.9));c=mix(c,vec3(1.,.88,.66),uSun.z*.7*exp(-r*6.5));"
+            + "c=mix(c,vec3(1.,.93,.78),uSun.z*(1.-smoothstep(.05,.062,r)));}gl_FragColor=vec4(min(c,1.),1.);}";
+
+    // Au sol, autour de la voiture : ombre douce et lumière des phares. uQ : centre et direction ; uZ : demi-taille, avance, flou
+    private static final String FLAT_V = "attribute vec4 aP;uniform mat4 uM;uniform vec4 uQ;uniform vec4 uZ;varying vec2 vT;"
+            + "void main(){vT=aP.xy*uZ.xy;vec2 p=uQ.xy+vec2(uQ.w,-uQ.z)*vT.x+uQ.zw*(vT.y+uZ.z);gl_Position=uM*vec4(p,0.,1.);}";
+    private static final String SOFT_F = HEAD + "varying vec2 vT;uniform vec4 uZ;uniform vec4 uCol;"
+            + "void main(){float s=length(max(abs(vT)-uZ.xy+uZ.w,0.))/uZ.w;float a=clamp(1.-s,0.,1.);gl_FragColor=vec4(uCol.rgb,uCol.a*a*a*(3.-2.*a));}";
+    private static final String BEAM_F = HEAD + "varying vec2 vT;uniform vec4 uZ;uniform vec4 uCol;"
+            + "void main(){float y=vT.y/uZ.y*.5+.5,w=.55+y*4.6,o=.7+y*.8;float a=(vT.x-o)/w,b=(vT.x+o)/w;"
+            + "float f=smoothstep(0.,.05,y)*(1.-y)*(1.-y*.6);gl_FragColor=vec4(uCol.rgb,uCol.a*f*min(1.,exp(-a*a)+exp(-b*b)));}";
+    // Pluie et neige : des traits (ou des points) qui tombent, calculés par la puce
+    private static final String RAIN_V = "attribute vec4 aP;uniform vec4 uQ;uniform float uT;varying float vA;"
+            + "void main(){float y=1.15-2.3*fract(aP.y+uT*aP.w);float x=aP.x*1.2;vec2 p=vec2(x+x*(.5-y*.35)*uQ.x,y);p+=vec2(x*uQ.x*.5,-1.)*uQ.y*aP.z*aP.w;"
+            + "vA=1.-aP.z*.85;gl_PointSize=uQ.w*(.6+aP.w*.5);gl_Position=vec4(p,0.,1.);}";
+    private static final String RAIN_F = HEAD + "varying float vA;uniform vec4 uCol;void main(){gl_FragColor=vec4(uCol.rgb,uCol.a*vA);}";
+    private static final String SNOW_F = HEAD + "varying float vA;uniform vec4 uCol;void main(){vec2 d=gl_PointCoord*2.-1.;float a=clamp(1.3-dot(d,d)*1.3,0.,1.);gl_FragColor=vec4(uCol.rgb,uCol.a*a);}";
 
     private static final String TEX_V = "attribute vec4 aP;uniform vec4 uQ;varying vec2 vT;void main(){vT=aP.zw;gl_Position=vec4(aP.xy*uQ.zw+uQ.xy,0.,1.);}";
-    private static final String TEX_F = HEAD + "varying vec2 vT;uniform sampler2D uT;uniform vec4 uA;uniform vec3 uB;"
-            + "void main(){vec4 c=mix(texture2D(uT,vT*uA.zw+uA.xy),texture2D(uT,vT*uA.zw+uB.xy),uB.z);gl_FragColor=c;}";
+    private static final String TEX_F = HEAD + "varying vec2 vT;uniform sampler2D uT;uniform vec4 uA;uniform vec3 uB;uniform vec3 uD;"
+            + "void main(){vec4 c=mix(texture2D(uT,vT*uA.zw+uA.xy),texture2D(uT,vT*uA.zw+uB.xy),uB.z);gl_FragColor=vec4(c.rgb*uD,c.a);}";
     private static final String TEXT_F = HEAD + "varying vec2 vT;uniform sampler2D uT;uniform float uO;void main(){gl_FragColor=texture2D(uT,vT)*uO;}";
     private static final String BLOB_F = HEAD + "varying vec2 vT;uniform vec4 uCol;void main(){vec2 d=vT*2.-1.;float a=1.-dot(d,d);"
             + "a=clamp(a*1.5,0.,1.);gl_FragColor=vec4(uCol.rgb,uCol.a*a*a*(3.-2.*a));}";
@@ -378,6 +508,8 @@ final class Render3D {
     private static final class Prog {
         int id;
         final HashMap<String, Integer> u = new HashMap<>();
+        private final int[] w = {-2, -2, -2, -2, -2};
+        int uw(int i) { if (w[i] == -2) w[i] = GLES20.glGetUniformLocation(id, "uW[" + i + "]"); return w[i]; }
         int u(String n) {
             Integer i = u.get(n);
             if (i == null) { i = GLES20.glGetUniformLocation(id, n); u.put(n, i); }
@@ -408,7 +540,9 @@ final class Render3D {
         return p;
     }
 
-    private Prog pGround, pLine, pVol, pShadow, pSky, pCar, pBlob, pText;
+    private Prog pGround, pLine, pVol, pShadow, pSky, pCar, pBlob, pText, pVolX, pSoft, pBeam, pRain, pSnow;
+    private int rainBuf;
+    private static final int DROPS = 220;
     private int quadBuf, planeBuf, routeV, routeI, routeN;
     private int carTex;
     private boolean stencil;
@@ -426,6 +560,10 @@ final class Render3D {
         pGround = prog(GROUND_V, GROUND_F, "aP");
         pLine = prog(LINE_V, LINE_F, "aP", "aW", "aS");
         pVol = prog(VOL_V, VOL_F, "aP", "aC", "aN");
+        pVolX = null; // préparés seulement s'ils servent
+        pSoft = prog(FLAT_V, SOFT_F, "aP");
+        pBeam = prog(FLAT_V, BEAM_F, "aP");
+        pRain = pSnow = null;
         pShadow = prog(SHADOW_V, SHADOW_F, "aP", "aC", "aN");
         pSky = prog(SKY_V, SKY_F, "aP");
         pCar = prog(TEX_V, TEX_F, "aP");
@@ -433,12 +571,20 @@ final class Render3D {
         pText = prog(TEX_V, TEXT_F, "aP");
         texts.clear();
         signs.clear();
-        int[] b = new int[4];
-        GLES20.glGenBuffers(4, b, 0);
+        int[] b = new int[5];
+        GLES20.glGenBuffers(5, b, 0);
         quadBuf = b[0];
         planeBuf = b[1];
         routeV = b[2];
         routeI = b[3];
+        rainBuf = b[4];
+        java.util.Random rnd = new java.util.Random(3);
+        float[] drops = new float[DROPS * 8];
+        for (int i = 0; i < DROPS; i++) {
+            float x = rnd.nextFloat() * 2 - 1, y = rnd.nextFloat(), sp = 0.7f + 0.6f * rnd.nextFloat();
+            for (int e = 0; e < 2; e++) { drops[i * 8 + e * 4] = x; drops[i * 8 + e * 4 + 1] = y; drops[i * 8 + e * 4 + 2] = e; drops[i * 8 + e * 4 + 3] = sp; }
+        }
+        floats(rainBuf, drops);
         floats(quadBuf, new float[]{-1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 1, 0});
         // grand sol : 4 sommets comme les autres zones (couleur 0)
         ByteBuffer p = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder());
@@ -523,11 +669,12 @@ final class Render3D {
         View v = view;
         if (v == null) return false;
         camera(v);
-        palette(v.night);
+        palette(v);
+        look(v);
         choose(v, camHead);
         upload(v.timeMs);
-        double now = v.timeMs;
-        float R = radius();
+        double ms = v.timeMs;
+        float R = radius() * (1 - 0.72f * now[FOG_]) * (1 - 0.12f * now[RAIN]);
         cull(v, R);
 
         GLES20.glDepthMask(true);
@@ -544,6 +691,12 @@ final class Render3D {
         use(pSky, 1);
         GLES20.glUniform1f(pSky.u("uH"), horizon);
         GLES20.glUniform3f(pSky.u("uTop"), sky[3], sky[4], sky[5]);
+        float glow = 0;
+        if (now[DUSK] > 0 && !Double.isNaN(v.sunAz)) {
+            double az = Math.toRadians(v.sunAz), el = Math.toRadians(Math.max(-1.5, v.sunEl)), q = 2000;
+            if (project(Math.sin(az) * Math.cos(el) * q, Math.cos(az) * Math.cos(el) * q, Math.sin(el) * q + camHigh, prj)) glow = now[DUSK] * (1 - 0.8f * now[CLOUD]) * (1 - 0.5f * nightMix) * (v.sunEl < -1 ? 0.6f : 1);
+        }
+        GLES20.glUniform4f(pSky.u("uSun"), prj[0], prj[1], glow, (float) w / h);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadBuf);
         GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 16, 0);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
@@ -589,11 +742,13 @@ final class Render3D {
             GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_INCR);
             use(pShadow, 3);
             common(pShadow, R);
-            GLES20.glUniform2f(pShadow.u("uSh"), SX, SY);
-            GLES20.glUniform4f(pShadow.u("uCol"), sky[9], sky[10], sky[11], 0.17f + 0.13f * nightMix);
-            volumes(pShadow, now, R * 0.62f);
+            GLES20.glUniform2f(pShadow.u("uSh"), (float) (-sun[0] / 0.863 * sun[3]), (float) (-sun[1] / 0.863 * sun[3]));
+            GLES20.glUniform4f(pShadow.u("uCol"), sky[9], sky[10], sky[11], (0.17f + 0.13f * nightMix) * (1 - 0.55f * now[CLOUD] * (1 - nightMix)));
+            volumes(pShadow, ms, 0, R * 0.62f);
             GLES20.glDisable(GLES20.GL_STENCIL_TEST);
         }
+
+        if (nightMix > 0.02f && effects > 0) beams(v);
 
         // --- itinéraire
         routeMesh(v);
@@ -605,13 +760,46 @@ final class Render3D {
         GLES20.glDepthMask(true);
         GLES20.glDisable(GLES20.GL_BLEND);
         GLES20.glEnable(GLES20.GL_CULL_FACE);
-        use(pVol, 3);
-        common(pVol, R);
-        GLES20.glUniform3fv(pVol.u("uPal"), 8, pal, 48);
-        // soleil au sud-ouest, bas : une face claire, une face à l'ombre
-        GLES20.glUniform4f(pVol.u("uS"), -0.62f, -0.60f, 0.50f, 1);
-        GLES20.glUniform1f(pVol.u("uPx"), pixel() * 0.35f);
-        volumes(pVol, now, R);
+        Prog p = pVol;
+        if (effects > 1) {
+            if (pVolX == null) pVolX = prog(VOL_V.replace("#define FX 0", "#define FX 2"), VOL_F.replace("#define FX 0", "#define FX 2"), "aP", "aC", "aN");
+            p = pVolX;
+        }
+        use(p, 3);
+        common(p, R);
+        GLES20.glUniform3fv(p.u("uPal"), 8, pal, 48);
+        GLES20.glUniform3fv(p.u("uRoof"), 2, roof, 0);
+        GLES20.glUniform3fv(p.u("uTint"), 4, TINT, 0);
+        // une face claire, une face à l'ombre
+        GLES20.glUniform4f(p.u("uS"), (float) sun[0], (float) sun[1], 0.50f, 1);
+        GLES20.glUniform1f(p.u("uPx"), pixel() * 0.35f);
+        GLES20.glUniform3f(p.u("uC"), (float) (-fx * camBack), (float) (-fy * camBack), (float) camHigh);
+        for (int i = 0; i < 5; i++) GLES20.glUniform2f(p.uw(i), aheadXY[2 * i], aheadXY[2 * i + 1]);
+        if (effects > 1) {
+            float n = nightMix;
+            GLES20.glUniform4f(p.u("uWin"), 0.60f * (1 - n) + 0.13f * n, 0.68f * (1 - n) + 0.16f * n, 0.77f * (1 - n) + 0.22f * n, n);
+            GLES20.glUniform3f(p.u("uLit"), 1f, 0.80f, 0.47f);
+        }
+        if (effects > 0) {
+            // ce qui cache la route devant est mis de côté, puis dessiné par-dessus en transparence
+            GLES20.glUniform1f(p.u("uG"), 0);
+            volumes(p, ms, 0, Math.min(R, GHOST));
+            GLES20.glUniform1f(p.u("uG"), -1);
+            volumes(p, ms, GHOST, R);
+            if (hiding()) {
+                GLES20.glUniform1f(p.u("uG"), 1);
+                GLES20.glColorMask(false, false, false, false);
+                ghosts(p, ms);
+                GLES20.glColorMask(true, true, true, true);
+                GLES20.glEnable(GLES20.GL_BLEND);
+                GLES20.glDepthFunc(GLES20.GL_LEQUAL);
+                ghosts(p, ms);
+                GLES20.glDepthFunc(GLES20.GL_LESS);
+            }
+        } else {
+            GLES20.glUniform1f(p.u("uG"), -1);
+            volumes(p, ms, 0, R);
+        }
         GLES20.glDisable(GLES20.GL_CULL_FACE);
         GLES20.glEnable(GLES20.GL_BLEND);
         GLES20.glDepthMask(false);
@@ -624,13 +812,101 @@ final class Render3D {
         }
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         car(v);
+        if (effects > 1) falling(v);
         if (text != null) signs(v);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
         GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0);
         return true;
     }
 
-    private static final float SX = 0.62f, SY = 0.60f; // ombre vers le nord-est
+    private static final float GHOST = 170; // cases où l'on cherche ce qui cache la route (m)
+
+    // ---------- La route devant : cinq points que rien ne doit cacher ----------
+    private static final double[] LOOK = {0, 15, 34, 60, 95};
+    private final double[] aheadLat = new double[5], aheadLon = new double[5];
+    private final float[] aheadXY = new float[10];
+    private double lookMs;
+
+    private void look(View v) {
+        double kx = 111320.0 * Math.cos(Math.toRadians(v.lat)), dt = lookMs == 0 ? 1 : Math.max(0, (v.timeMs - lookMs) / 1000);
+        lookMs = v.timeMs;
+        double k = dt > 0.5 ? 1 : 1 - Math.exp(-dt * 6), hx = Math.sin(Math.toRadians(v.head)), hy = Math.cos(Math.toRadians(v.head));
+        Near q = ahead;
+        int at = -1;
+        double bt = 0, best = 25;
+        if (q != null) for (int i = 0; i + 1 < q.lat.length; i++) {
+            double ax = (q.lon[i] - v.lon) * kx, ay = (q.lat[i] - v.lat) * World3D.KY, sx = (q.lon[i + 1] - q.lon[i]) * kx, sy = (q.lat[i + 1] - q.lat[i]) * World3D.KY, l2 = sx * sx + sy * sy;
+            if (l2 < 1e-6) continue;
+            double t = Math.max(0, Math.min(1, -(ax * sx + ay * sy) / l2)), d = Math.hypot(ax + t * sx, ay + t * sy);
+            if (d < best) { best = d; at = i; bt = t; }
+        }
+        double s = 0, x = 0, y = 0, px = 0, py = 0;
+        int i = at;
+        if (at >= 0) {
+            px = (q.lon[at] + bt * (q.lon[at + 1] - q.lon[at]) - v.lon) * kx;
+            py = (q.lat[at] + bt * (q.lat[at + 1] - q.lat[at]) - v.lat) * World3D.KY;
+        }
+        for (int n = 0; n < 5; n++) {
+            if (at < 0) { x = hx * LOOK[n]; y = hy * LOOK[n]; }
+            else {
+                x = px;
+                y = py;
+                while (i + 1 < q.lat.length) {
+                    double nx = (q.lon[i + 1] - v.lon) * kx, ny = (q.lat[i + 1] - v.lat) * World3D.KY, l = Math.hypot(nx - px, ny - py);
+                    if (s + l >= LOOK[n]) { double t = l < 1e-6 ? 0 : (LOOK[n] - s) / l; x = px + t * (nx - px); y = py + t * (ny - py); break; }
+                    s += l;
+                    px = nx;
+                    py = ny;
+                    x = nx;
+                    y = ny;
+                    i++;
+                }
+            }
+            double la = v.lat + y / World3D.KY, lo = v.lon + x / kx;
+            aheadLat[n] += (la - aheadLat[n]) * k;
+            aheadLon[n] += (lo - aheadLon[n]) * k;
+            aheadXY[2 * n] = (float) ((aheadLon[n] - v.lon) * kx);
+            aheadXY[2 * n + 1] = (float) ((aheadLat[n] - v.lat) * World3D.KY);
+        }
+    }
+
+    // ---------- Phares, pluie, neige ----------
+    private void flat(Prog p, View v, double x, double y, double hw, double hl, double fwd, double soft) {
+        double a = Math.toRadians(v.head);
+        use(p, 1);
+        GLES20.glUniformMatrix4fv(p.u("uM"), 1, false, m, 0);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadBuf);
+        GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
+        GLES20.glUniform4f(p.u("uQ"), (float) x, (float) y, (float) Math.sin(a), (float) Math.cos(a));
+        GLES20.glUniform4f(p.u("uZ"), (float) hw, (float) hl, (float) fwd, (float) soft);
+    }
+
+    /** Les phares éclairent la route devant (la nuit). */
+    private void beams(View v) {
+        flat(pBeam, v, 0, 0, 9, 19, 23, 1);
+        GLES20.glUniform4f(pBeam.u("uCol"), 1f, 0.94f, 0.78f, 0.36f * nightMix);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+    }
+
+    private void falling(View v) {
+        float a = now[RAIN] * now[MOVE], b = now[SNOW] * now[MOVE];
+        if (a <= 0 && b <= 0) return;
+        boolean snow = b > a;
+        if (snow && pSnow == null) pSnow = prog(RAIN_V, SNOW_F, "aP");
+        if (!snow && pRain == null) pRain = prog(RAIN_V, RAIN_F, "aP");
+        Prog p = snow ? pSnow : pRain;
+        use(p, 1);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, rainBuf);
+        GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
+        GLES20.glUniform1f(p.u("uT"), (float) (v.timeMs / 1000 % 600 * (snow ? 0.28 : 1.5)));
+        GLES20.glUniform4f(p.u("uQ"), (float) Math.min(0.5, v.mps / 40), snow ? 0 : 0.075f, 0, h * 0.006f);
+        if (nightMix > 0.5f) GLES20.glUniform4f(p.u("uCol"), 0.75f, 0.82f, 0.92f, snow ? 0.6f * b : 0.22f * a);
+        else GLES20.glUniform4f(p.u("uCol"), snow ? 1f : 0.42f, snow ? 1f : 0.50f, snow ? 1f : 0.60f, snow ? 0.85f * b : 0.30f * a);
+        if (!snow) GLES20.glLineWidth(Math.max(1, h / 480f));
+        GLES20.glDrawArrays(snow ? GLES20.GL_POINTS : GLES20.GL_LINES, 0, 2 * (int) (DROPS * Math.min(1, 0.35 + 0.65 * Math.max(a, b))));
+    }
 
     /** Cases visibles : dans le champ de la caméra et avant la fin de la brume. */
     private void cull(View v, float R) {
@@ -711,10 +987,42 @@ final class Render3D {
         GLES20.glVertexAttribPointer(2, 2, GLES20.GL_BYTE, false, 16, 12);
     }
 
-    private void volumes(Prog p, double now, float maxD) {
+    /** Y a-t-il devant la route des bâtiments ou des arbres à rendre transparents ? (même calcul que la puce) */
+    private boolean hiding() {
+        boolean any = false;
+        double cx = -fx * camBack, cy = -fy * camBack;
         for (int i = 0; i < draw.size(); i++) {
             GpuTile g = draw.get(i);
-            if (g.dist > maxD || g.vv.length == 0) continue;
+            g.ghost = false;
+            float[] q = g.t.solids;
+            if (g.dist > GHOST || q == null) continue;
+            for (int k = 0; k + 3 < q.length && !g.ghost; k += 4) {
+                double ex = q[k] + g.ox - cx, ey = q[k + 1] + g.oy - cy, r = q[k + 2], h = q[k + 3];
+                if (Math.abs(ex) > 140 + r || Math.abs(ey) > 140 + r || ex * fx + ey * fy < -r) continue;
+                for (int n = 0; n < 5; n++) {
+                    double dx = aheadXY[2 * n] - cx, dy = aheadXY[2 * n + 1] - cy, L = Math.hypot(dx, dy), a = (ex * dx + ey * dy) / L;
+                    if (a < 0 || a > L + r * 0.3 || Math.abs(ex * dy - ey * dx) / L > r + 2.5 || h <= camHigh * (1 - (a + r * 0.6) / L)) continue;
+                    g.ghost = any = true;
+                    break;
+                }
+            }
+        }
+        return any;
+    }
+
+    private boolean onlyGhosts;
+
+    private void ghosts(Prog p, double ms) {
+        onlyGhosts = true;
+        volumes(p, ms, 0, GHOST);
+        onlyGhosts = false;
+    }
+
+    private void volumes(Prog p, double now, float minD, float maxD) {
+        for (int i = 0; i < draw.size(); i++) {
+            GpuTile g = draw.get(i);
+            if (onlyGhosts && !g.ghost) continue;
+            if (g.dist > maxD || (minD > 0 && g.dist <= minD) || g.vv.length == 0) continue;
             // une case qui vient d'arriver pousse du sol en une demi-seconde
             float grow = (float) Math.max(0, Math.min(1, (now - g.bornMs) / 550));
             grow = 1 - (1 - grow) * (1 - grow);
@@ -823,6 +1131,25 @@ final class Render3D {
             y[n] = py;
             n++;
         }
+        // près de la voiture : petits angles arrondis (un point tous les 3 m)
+        int ne = Math.min(n, nearN + 1);
+        boolean[] turn = new boolean[Math.max(0, ne)];
+        double far2 = Math.pow(60, 2);
+        for (int i = 4; i + 4 < ne; i++) { // vrai virage : garde sa forme
+            double ux = x[i] - x[i - 4], uy = y[i] - y[i - 4], vx = x[i + 4] - x[i], vy = y[i + 4] - y[i];
+            if (ux * vx + uy * vy < 0.86 * Math.hypot(ux, uy) * Math.hypot(vx, vy)) for (int c = i - 4; c <= i + 4; c++) turn[c] = true;
+        }
+        for (int k = 0; k < 24; k++) { // plus loin, les décalages de la carte s'étalent davantage
+            float ax = x[0], ay = y[0];
+            for (int i = 1; i + 1 < ne; i++) {
+                float bx = x[i], by = y[i];
+                if (k >= 4 && (turn[i] || bx * bx + by * by < far2)) { ax = bx; ay = by; continue; }
+                x[i] = (ax + 2 * bx + x[i + 1]) / 4;
+                y[i] = (ay + 2 * by + y[i + 1]) / 4;
+                ax = bx;
+                ay = by;
+            }
+        }
         routeN = 0;
         rx = null;
         if (n < 2) return;
@@ -892,13 +1219,16 @@ final class Render3D {
         double depth = camBack * Math.cos(pitch) + camHigh * Math.sin(pitch);
         double my = 1.32 / (depth * t), mx = my * h / w;
         double y = -(camHigh * Math.cos(pitch) - camBack * Math.sin(pitch)) / (depth * t);
-        // ombre douce sous la voiture
-        use(pBlob, 1);
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadBuf);
-        GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
-        GLES20.glUniform4f(pBlob.u("uQ"), 0, (float) y, (float) (1.12 * mx), (float) (2.1 * my * camHigh / dist));
-        GLES20.glUniform4f(pBlob.u("uCol"), 0, 0, 0, 0.34f + 0.2f * nightMix);
+        // ombre : douce et posée sous la voiture, plus une ombre portée du côté opposé au soleil (le jour)
+        flat(pSoft, v, 0, 0, 1.45, 2.75, 1.7, 0.6);
+        GLES20.glUniform4f(pSoft.u("uCol"), 0, 0, 0, 0.42f + 0.2f * nightMix);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        float day = (1 - nightMix) * (1 - 0.7f * now[CLOUD]);
+        if (day > 0.05f) {
+            flat(pSoft, v, -sun[0] * sun[3] * 1.25, -sun[1] * sun[3] * 1.25, 1.35, 2.6, 1.8, 0.45);
+            GLES20.glUniform4f(pSoft.u("uCol"), sky[9], sky[10], sky[11], 0.26f * day);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        }
         if (carTex == 0) return;
         // image selon l'angle entre la voiture et la caméra (33 vues, une tous les 1,25°), en fondu entre deux voisines
         double lag = Math.max(-19.9, Math.min(19.9, Glide.wrap(v.head - camHead)));
@@ -913,12 +1243,41 @@ final class Render3D {
         GLES20.glUniform4f(pCar.u("uA"), a % 3 * cw, a / 3 * ch, cw, ch);
         int b = a + 1;
         double mixK = Math.max(0, Math.min(1, k - a));
+        float dim = 1 - 0.24f * nightMix;
+        GLES20.glUniform3f(pCar.u("uD"), dim, dim, 1 - 0.18f * nightMix);
         GLES20.glUniform3f(pCar.u("uB"), b % 3 * cw, b / 3 * ch, (float) mixK);
         // 1 m = 91 pixels de l'image ; le centre de la voiture est au pixel (168, 161)
         double hw = 168 / 91.0 * mx, hh = 92 / 91.0 * my;
         GLES20.glUniform4f(pCar.u("uQ"), 0, (float) (y + (161 - 92) / 92.0 * hh), (float) hw, (float) hh);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        lamps(k, y + (161 - 92) / 92.0 * hh, hw, hh);
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+    }
+
+    /** Place des feux arrière dans l'image de la voiture (pixels), pour les vues 0, 8, 16, 24 et 32. */
+    private static final float[][] LAMP = {{62, 98, 173, 104}, {74, 98, 204, 103}, {100, 103, 233, 103}, {130, 103, 262, 99}, {164, 105, 283, 98}};
+
+    /** Feux arrière : faibles la nuit, vifs quand la voiture freine. */
+    private void lamps(double k, double cy, double hw, double hh) {
+        float on = Math.max(0.30f * nightMix, now[BRAKE]);
+        if (on < 0.02f) return;
+        double q = Math.max(0, Math.min(3.999, k / 8));
+        float[] a = LAMP[(int) q], b = LAMP[(int) q + 1];
+        float t = (float) (q - (int) q);
+        use(pBlob, 1);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadBuf);
+        GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE);
+        for (int i = 0; i < 2; i++) {
+            double px = a[2 * i] + t * (b[2 * i] - a[2 * i]), py = a[2 * i + 1] + t * (b[2 * i + 1] - a[2 * i + 1]);
+            for (int g = 0; g < 2; g++) { // halo, puis cœur
+                double r = g == 0 ? 30 + 12 * now[BRAKE] : 13;
+                GLES20.glUniform4f(pBlob.u("uQ"), (float) ((px - 168) / 168 * hw), (float) (cy - (py - 92) / 92 * hh), (float) (r * 1.15 / 168 * hw), (float) (r * 0.85 / 92 * hh));
+                if (g == 0) GLES20.glUniform4f(pBlob.u("uCol"), 1f, 0.10f, 0.05f, 0.55f * on);
+                else GLES20.glUniform4f(pBlob.u("uCol"), 1f, 0.32f, 0.22f, 0.95f * on);
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+            }
+        }
     }
 
     // ---------- Noms des rues voisines, comme de petits panneaux ----------
@@ -1081,7 +1440,7 @@ final class Render3D {
         View v = view;
         if (v == null || !settled()) return false;
         if (v.timeMs - lastBorn < 700 || Math.abs(Glide.wrap(v.head - camHead)) > 0.05) return false;
-        if (nightMix != (v.night ? 1 : 0)) return false;
+        if (nightMix != (v.night ? 1 : 0) || settling) return false;
         for (int i = 0; i < signs.size(); i++) if (signs.get(i).want != signs.get(i).alpha >= 1) return false;
         return true;
     }

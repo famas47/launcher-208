@@ -39,7 +39,7 @@ final class P {
     static final String MAP_COLORS = "mapColors";      // couleurs de la carte : 0 auto, 1 jour, 2 nuit
     static final String MAP_VIEW = "mapView";          // vue de la carte : MiniMap.VIEW_*
     static final String VIEW_3D = "vue3d";              // vue 3D réelle (si ses données sont téléchargées)
-    static final String LEVEL_3D = "vue3dCran";         // cran de qualité trouvé pour cette puce graphique (0 à 5, voir Drive3D)
+    static final String LEVEL_3D = "vue3dCran2";        // cran de qualité trouvé pour cette puce graphique (0 à 6, voir Drive3D)
     static final String LAG_POS = "gpsRetard";         // avance de la voiture sur la carte : 0 moins, 1 normale, 2 plus
     static final String LAG_MORE = "gpsRetardVitesse"; // retard de la vitesse en plus de la position, appris en roulant (s)
     static final String MAP_SNAP = "mapSnap";          // voiture collée à la route sur la carte
@@ -136,7 +136,11 @@ final class P {
     static int driveKmh() { return i(DRIVE_KMH, 1); }
     static int mapColors() { return i(MAP_COLORS, 0); }
     static boolean view3d() { return b(VIEW_3D, true); }
-    static int level3d() { return Math.max(0, Math.min(5, i(LEVEL_3D, 0))); }
+    static int level3d() {
+        int l = i(LEVEL_3D, -1);
+        if (l < 0) { int old = i("vue3dCran", 0); l = old <= 0 ? 0 : old + 1; } // cran trouvé par une version précédente
+        return Math.max(0, Math.min(6, l));
+    }
     /** Retard des positions du GPS (s) : mesuré dans la voiture, réglable d'un demi-pas. */
     static double lagPos() { int v = i(LAG_POS, 1); return v == 0 ? 0.4 : v == 2 ? 1.4 : Trend.LAG_POS; }
     static boolean mapSnap() { return b(MAP_SNAP, true); }

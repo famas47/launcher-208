@@ -31,6 +31,8 @@ final class Nav {
     /** Prochaine instruction et distance jusqu'à elle (m). */
     Guide.Step next;
     double nextM;
+    /** Bandes à prendre au prochain carrefour, quand il est proche (null sinon). */
+    Guide.Lane lanes;
     int reroutes;
     /** Limitation de vitesse de la route actuelle (km/h), 0 si inconnue. */
     volatile int limit;
@@ -89,11 +91,43 @@ final class Nav {
         remainingM = r.meters;
         remainingS = r.seconds;
         version++;
+        lanes = null;
+        findLanes(r);
         if (BuildConfig.TEST_HOOKS && steps != null) {
             StringBuilder sb = new StringBuilder();
             for (Guide.Step s : steps) sb.append(" | ").append(s);
             android.util.Log.i("Test208", String.format(Locale.ROOT, "guidage %.0f m :%s", r.meters, sb));
         }
+    }
+
+    /** Cherche les bandes à prendre (après l'affichage de l'itinéraire : il ne l'attend pas). */
+    private void findLanes(final Router.Route r) {
+        if (r.lanes != null) return;
+        worker.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (route != r) return;
+                    NavGraph g = App.I.navData.graph();
+                    if (g != null) r.lanes = Guide.lanes(g, App.I.lanes(), r, r.steps == null ? null : new ArrayList<>(r.steps));
+                    if (BuildConfig.TEST_HOOKS) android.util.Log.i("Test208", "bandes à prendre : " + r.lanes);
+                } catch (Throwable t) {
+                    CrashLog.soft("bandes à prendre", t);
+                }
+            }
+        });
+    }
+
+    /** Bandes du prochain carrefour : montrées environ 12 s avant. */
+    private void nextLanes(double along, double v) {
+        List<Guide.Lane> l = route == null ? null : route.lanes;
+        Guide.Lane w = null;
+        if (l != null) for (int i = 0; i < l.size(); i++) {
+            Guide.Lane x = l.get(i);
+            if (x.at < along - 4) continue;
+            if (x.at - along < Math.max(180, Math.min(600, v * 12))) w = x;
+            break;
+        }
+        lanes = w;
     }
 
     void stop() {
@@ -102,6 +136,7 @@ final class Nav {
         route = null;
         steps = null;
         next = null;
+        lanes = null;
         state = "";
         version++;
         voice.stop();
@@ -198,6 +233,7 @@ final class Nav {
                 } else wrongWaySince = 0;
             }
             guide(real, Math.max(mps, 5));
+            nextLanes(real, mps);
             double toDest = Math.hypot((dest.lon - lon) * kx, (dest.lat - lat) * ky);
             // arrivé : au bout de l'itinéraire (à vol d'oiseau, une rue voisine peut être tout près bien avant), ou arrêté juste à côté
             if (remainingM < 12 || (mps < 1.5 && (remainingM < 45 || (toDest < 40 && remainingM < 150)))) {
@@ -207,6 +243,7 @@ final class Nav {
                 remainingM = 0;
                 remainingS = 0;
                 next = null;
+                lanes = null;
                 state = "Tu es arrivé";
                 voice.say("arrive");
             }

@@ -22,6 +22,16 @@ final class Sun {
         return new int[]{r, s};
     }
 
+    /** Direction (° depuis le nord, vers l'est) et hauteur (°) du soleil. */
+    static double[] position(long utcMs, double lat, double lon) {
+        double d = utcMs / 86400000.0 - 10957.5, g = 357.529 + 0.98560028 * d, l = 280.459 + 0.98564736 * d + 1.915 * sin(g) + 0.020 * sin(2 * g), e = 23.439;
+        double ra = Math.toDegrees(Math.atan2(cos(e) * sin(l), cos(l))), dec = Math.toDegrees(Math.asin(sin(e) * sin(l)));
+        double ha = norm360((18.697374558 + 24.06570982441908 * d) % 24 * 15 + lon - ra);
+        double el = Math.toDegrees(Math.asin(sin(lat) * sin(dec) + cos(lat) * cos(dec) * cos(ha)));
+        double az = Math.toDegrees(Math.atan2(-sin(ha), tan(dec) * cos(lat) - sin(lat) * cos(ha)));
+        return new double[]{norm360(az), el};
+    }
+
     static boolean isNight(long now, double lat, double lon) {
         int[] rs = riseSet(now, lat, lon);
         int m = Fmt.minuteOfDay(now);

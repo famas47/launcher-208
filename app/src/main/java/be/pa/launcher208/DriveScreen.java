@@ -29,6 +29,7 @@ final class DriveScreen extends Screen {
     private LinearLayout navBanner;
     private TextView navTitle, navInfo;
     private NavViews.Arrow navArrow;
+    private NavViews.LaneRow navLanes;
     private NavViews.Sign sign;
     private ImageView playIcon;
     private boolean withMap, shown, mapPending;
@@ -163,6 +164,9 @@ final class DriveScreen extends Screen {
         navInfo.setSingleLine(true);
         navInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);
         nt.addView(navInfo, U.lpm(U.WR, U.WR, 0, 1, 0, 0));
+        navLanes = new NavViews.LaneRow(a);
+        navLanes.setVisibility(View.GONE);
+        nt.addView(navLanes, U.lpm(U.WR, U.s(40), 0, 6, 0, 3));
         navBanner.addView(nt, U.lpm(U.WR, U.WR, 12, 0, 12, 0));
         TextView stop = U.tv(a, "✕", 20, Pal.text, 600);
         stop.setGravity(Gravity.CENTER);
@@ -530,6 +534,7 @@ final class DriveScreen extends Screen {
                 U.text(navInfo, n.state.isEmpty() ? what : n.state);
             }
         }
+        navLanes.set(n.active && !n.arrived && n.state.isEmpty() ? n.lanes : null);
         if (mapStreet != null && n.active) mapStreet.setVisibility(View.GONE);
         if (mapTrip != null && n.active) {
             U.text(mapTrip, n.arrived ? "Arrivée à " + Fmt.hhmm(n.arrivedClock)

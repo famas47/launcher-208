@@ -43,6 +43,16 @@ public class App extends Application {
     private Lanes lanes;
     private boolean lanesTried;
 
+    /** Passages pour piétons et lignes d'arrêt (fichier livré avec l'appli). Pas sur le fil de l'écran. */
+    synchronized void marks() {
+        if (World3D.marks != null) return;
+        try {
+            World3D.marks = Marks.read(getAssets().open("routes/marquages.bin"));
+        } catch (Throwable t) {
+            CrashLog.soft("marquages au sol", t);
+        }
+    }
+
     /** Bandes de circulation (fichier livré avec l'appli), ou null s'il est illisible. Pas sur le fil de l'écran. */
     synchronized Lanes lanes() {
         if (!lanesTried) {

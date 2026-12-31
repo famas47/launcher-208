@@ -58,6 +58,7 @@ public final class FuzzSuivi {
                     Router.Snap a = ro.snap(lat, lon, 300, Double.NaN), b = ro.snap(50.4545 + (r.nextDouble() - 0.5) * 0.02, 3.952 + (r.nextDouble() - 0.5) * 0.03, 600, Double.NaN);
                     route = a == null || b == null || r.nextInt(4) == 0 ? null : ro.route(a, b, Double.NaN);
                     tr.setRoute(route == null ? null : route.edges);
+                    if (route != null) for (Guide.Lane w : Guide.lanes(g, lanes, route, Guide.build(g, route))) ok(w.ok.length == w.turns.length && w.ok.length > 1 && num(w.at), "bandes à prendre");
                 }
                 if (r.nextInt(150) == 0) tr.reset();
                 try {

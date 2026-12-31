@@ -32,8 +32,8 @@ import javax.microedition.khronos.opengles.GL10;
  * Fluidité : le mouvement de la voiture est calculé sur le fil de dessin lui-même, au rythme exact de l'écran (un petit
  * fil « cadence » ne fait que donner le tempo). Rien de ce que fait le reste de l'appli ne peut donc le faire hésiter.
  *
- * Qualité automatique : si la puce ne tient pas toutes les images de l'écran, on baisse d'un cran (ombres, puis finesse
- * et distance). Si ça ne suffit pas, on passe à une image sur deux, bien régulière : 30 images par seconde toutes
+ * Qualité automatique : si la puce ne tient pas toutes les images de l'écran, on baisse d'un cran (fenêtres et pluie, puis ombres,
+ * transparence, finesse et distance). Si ça ne suffit pas, on passe à une image sur deux, bien régulière : 30 images par seconde toutes
  * espacées pareil paraissent plus fluides que 45 irrégulières. Le cran est retenu pour la fois suivante. Si même le
  * minimum rame, l'appli revient à la carte normale.
  */
@@ -47,7 +47,9 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
     interface Source { boolean advance(double ms, Render3D.View v); }
 
     /** Crans : qualité du dessin, et une image toutes les combien d'images de l'écran. */
-    private static final int[] QUALITY = {0, 1, 2, 3, 2, 3}, EVERY = {1, 1, 1, 1, 2, 2};
+    private static final int[] QUALITY = {0, 0, 1, 2, 3, 2, 3}, EVERY = {1, 1, 1, 1, 1, 2, 2};
+    /** Effets de chaque cran (voir Render3D.effects) : on retire d'abord fenêtres et pluie, puis la transparence. */
+    private static final int[] EFFECTS = {2, 1, 1, 0, 0, 0, 0};
     /** Finesse de l'image pour chaque qualité (1 = pixels de l'écran). */
     private static final float[] SCALE = {1f, 0.85f, 0.70f, 0.55f};
     static volatile String lastStats = "";
@@ -85,7 +87,7 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
         level = P.level3d();
         apply();
         r.text = this;
-        r.before = new Runnable() { @Override public void run() { App.I.lanes(); } };
+        r.before = new Runnable() { @Override public void run() { App.I.lanes(); App.I.marks(); } };
         beatH = beat();
         setEGLContextClientVersion(2);
         setEGLConfigChooser(new Chooser());
@@ -123,6 +125,8 @@ final class Drive3D extends GLSurfaceView implements GLSurfaceView.Renderer, Ren
 
     private void apply() {
         r.quality = QUALITY[level];
+        r.effects = EFFECTS[level];
+        World3D.roofs = EFFECTS[level] > 0;
         // écran à plus de 75 images par seconde : une sur deux suffit largement ; réglage « 30 images » respecté
         every = Math.max(EVERY[level], (P.fluidMax() ? 1 : 2)) * (periodMs < 12 ? 2 : 1);
     }

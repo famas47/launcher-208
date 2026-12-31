@@ -115,6 +115,7 @@ final class Router {
         double[] cumT;       // durée prévue depuis le départ à chaque point (s)
         double meters, seconds;
         int[] edges;         // tronçons parcourus (2e = de u vers v, 2e+1 = de v vers u)
+        volatile java.util.List<Guide.Lane> lanes; // bandes à prendre aux carrefours (null : pas encore cherchées)
         int[] edgeFirstPoint;// indice du premier point de chaque tronçon dans lat/lon
         double[] edgeSeconds;// durée de chaque tronçon parcouru
         java.util.List<Guide.Step> steps; // instructions de guidage

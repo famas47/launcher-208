@@ -31,8 +31,33 @@ public class Fuzz3D {
         for (int k = 0; k < i.capacity(); k += 2) if ((i.getShort(k) & 0xffff) >= n) { ok(false, w + " : numéro hors limite"); return; }
     }
 
+    /** Fichier des marquages abîmé : refusé ou lu, jamais de plantage. */
+    static void fuzzMarks(byte[] good) {
+        Random r = new Random(4);
+        int refused = 0;
+        for (int k = 0; k < 200; k++) {
+            byte[] b = good.clone();
+            for (int z = 0; z < 1 + r.nextInt(20); z++) b[k % 2 == 0 ? r.nextInt(b.length) : r.nextInt(400)] = (byte) r.nextInt(256);
+            if (k % 5 == 0) b = java.util.Arrays.copyOf(b, r.nextInt(b.length));
+            try {
+                Marks m = Marks.read(new java.io.ByteArrayInputStream(b));
+                for (int q = 0; q < 40; q++) {
+                    double la = 49.5 + r.nextDouble() * 2, lo = 2.6 + r.nextDouble() * 3.7;
+                    for (Marks.Mark x : m.in(la, lo, la + 0.0036, lo + 0.0056)) ok(x.kind >= 1 && x.kind <= 4 && x.lat >= la && x.lon >= lo, "marquage");
+                }
+            } catch (IOException e) { refused++; }
+        }
+        System.out.println("marquages : 200 fichiers abîmés, " + refused + " refusés");
+    }
+
     public static void main(String[] a) throws Exception {
         File f = new File(a[0]);
+        // bandes et marquages, comme dans l'appli (arguments 3 et 4)
+        if (a.length > 3) {
+            World3D.lanes = Lanes.read(new java.io.FileInputStream(a[2]));
+            World3D.marks = Marks.read(new java.io.FileInputStream(a[3]));
+            fuzzMarks(Files.readAllBytes(new File(a[3]).toPath()));
+        }
         World3D w = new World3D(f);
         java.lang.reflect.Field kf = World3D.class.getDeclaredField("keys");
         kf.setAccessible(true);
