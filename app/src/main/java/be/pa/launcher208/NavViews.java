@@ -36,8 +36,8 @@ final class NavViews {
         }
 
         @Override protected void onDraw(Canvas c) {
-            // rattrape la vitesse en douceur
-            shown += (speed - shown) * 0.22f;
+            // rattrape la vitesse en douceur, en quelques étapes : la vue 3D garde toute la puce pour elle
+            shown += (speed - shown) * 0.5f;
             if (Math.abs(speed - shown) < 0.4f) shown = speed;
             float w = getWidth(), h = getHeight(), sw = U.f(7), r = (w * w / 4 + (h - 2 * sw) * (h - 2 * sw)) / (2 * (h - 2 * sw));
             float half = (float) Math.toDegrees(Math.asin(Math.min(1, (w / 2 - sw) / r))), cy = h - sw - r;
@@ -53,7 +53,7 @@ final class NavViews {
                 p.setStrokeWidth(sw * 1.7f);
                 c.drawArc(box, 90 + half - 2 * half * limit / MAX, 0.05f, false, p);
             }
-            if (shown != speed) postInvalidateOnAnimation();
+            if (shown != speed) postInvalidateDelayed(66);
         }
     }
 

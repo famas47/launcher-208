@@ -1818,6 +1818,7 @@ final class Render3D {
             float as = Math.max(0.6f, (float) w / h), half = (0.052f + Math.min(30, c.name.length()) * 0.0122f) / as;
             if (Math.abs(c.sx) + half > 0.98f || c.sy > (c.kind > 0 ? 0.70 : 0.62)) continue;
             if (c.sy > 0.40 && c.sx - half < -1 + 0.98f / as) continue;                    // vitesse et limitation
+            if (v.turnM >= 0 && c.sy > 0.50 && Math.abs(c.sx) - half < 0.68f / as) continue;   // bandeau de navigation
             if (c.sy < -0.70 && (c.sx - half < -1 + 1.2f / as || c.sx + half > 1 - 0.95f / as)) continue; // boutons du bas
             if (Math.abs(c.sx) - half < 0.25f / as && c.sy < -0.12) continue;             // jamais sur la voiture
             boolean free = true;
