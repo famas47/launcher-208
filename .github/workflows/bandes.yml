@@ -1,0 +1,31 @@
+name: Bandes de circulation (Belgique)
+
+# Prépare bandes.bin (nombre de bandes par sens, flèches au sol), livré avec l'appli.
+on:
+  push:
+    branches: [ donnees-bandes ]
+    paths: [ 'outils/bandes/**', '.github/workflows/bandes.yml' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bandes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Fabriquer
+        run: |
+          pip install --quiet osmium
+          for url in https://download.geofabrik.de/europe/belgium-latest.osm.pbf \
+                     https://download.openstreetmap.fr/extracts/europe/belgium-latest.osm.pbf; do
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 10 -o belgium.osm.pbf "$url" && break
+          done
+          python3 -u outils/bandes/construire_bandes.py belgium.osm.pbf bandes.bin
+          ls -l bandes.bin
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload vue3d-donnees bandes.bin --clobber
