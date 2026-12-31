@@ -83,8 +83,7 @@ final class MiniMap {
     private MapFile readFile;   // utilisé seulement sur ce fil
     private RoadSnap snap;      // utilisé seulement sur ce fil
     private final Object pendingLock = new Object();
-    private double[] pending;   // dernière position en attente de collage (on ne garde que la plus récente)
-    private boolean pendingMeasured, pendingBearingOk;
+    private Fix pending;        // dernière position en attente (on ne garde que la plus récente)
 
     // Mouvement affiché. Gardé d'une carte à l'autre : si l'écran de conduite est quitté puis rouvert
     // (par exemple après CarPlay), la voiture continue son mouvement au lieu de repartir de la position GPS.
@@ -301,7 +300,9 @@ final class MiniMap {
             if (nav.active && nav.version == routeVersion) {
                 cut3d.cut(v.lat, v.lon, v.head, nav.segment());
                 v.routeAlong = cut3d.cutAlong();
-                if (nav.next != null && !nav.arrived) v.turnM = nav.nextM;
+                // distance recalculée à chaque image : la caméra se rapproche du carrefour sans à-coups
+                Guide.Step st = nav.next;
+                if (st != null && !nav.arrived) v.turnM = Math.max(0, st.at - v.routeAlong);
             }
             if (!busy) lastMs = 0;
             return busy;
@@ -322,66 +323,129 @@ final class MiniMap {
                                     boolean bearingOk, float accuracy) {
             if (!on() || (lat == 0 && lon == 0)) return;
             fixes++;
+            Fix f = new Fix();
+            Trend v = App.I.trend;
+            // moment où la voiture était vraiment à cet endroit, et sa vitesse à ce moment-là
+            f.lag = v.lagPos;
+            f.t = monoMs - f.lag * 1000;
+            f.lat = lat;
+            f.lon = lon;
+            f.mps = mps == 0 ? 0 : v.ready() ? v.at(f.t) : mps;
+            f.head = bearingOk ? v.headingAt(f.t) : Double.NaN;
+            f.accel = v.ready() ? v.accel(f.t) : Double.NaN;
+            f.bearing = bearing;
+            f.bearingOk = bearingOk;
+            f.acc = accuracy;
+            f.measured = measured;
+            Nav nav = App.I.nav;
+            f.route = nav.active && !nav.arrived ? nav.route : null;
             if (!P.mapSnap() || bgH == null) {
-                double[][] np = mps >= Glide.STOP_MPS ? App.I.nav.pathAhead(lat, lon, aheadM(mps)) : null;
-                if (np != null) glide.onFix(monoMs, np[0][0], np[1][0], mps, measured, bearing, bearingOk, np[0], np[1], true);
-                else glide.onFix(monoMs, lat, lon, mps, measured, bearing, bearingOk, null, null);
+                raw(f);
                 startAnimation();
                 return;
             }
-            // Collage sur la route, sur le fil de la carte ; si le fil est encore occupé avec la position
-            // précédente, seule la plus récente sera traitée.
+            // Recherche de la route et de la bande, sur le fil de la carte ; si le fil est encore occupé avec la
+            // position précédente, seule la plus récente sera traitée.
             boolean post;
             synchronized (pendingLock) {
                 post = pending == null;
-                pending = new double[]{monoMs, lat, lon, mps, bearing, accuracy};
-                pendingMeasured = measured;
-                pendingBearingOk = bearingOk;
+                pending = f;
             }
             // fil de la carte arrêté (erreur) : on continue sans collage sur la route plutôt que de figer la voiture
             if (post && !bgH.post(snapJob)) {
                 bgH = null;
                 synchronized (pendingLock) { pending = null; }
-                glide.onFix(monoMs, lat, lon, mps, measured, bearing, bearingOk, null, null);
+                raw(f);
                 startAnimation();
             }
         }
     };
 
+    /** Une position reçue, avec la vitesse et le cap au moment où la voiture y était. */
+    private static final class Fix {
+        double t, lat, lon, mps, head, accel, lag;
+        float bearing, acc;
+        boolean bearingOk, measured;
+        Router.Route route;
+    }
+
+    // Suivi de la route et de la bande : gardé d'une carte à l'autre (il apprend l'erreur du GPS en roulant)
+    private static final Object trackLock = new Object();
+    private static Tracker tracker;
+    private static NavGraph trackGraph;
+    private static int trackErrors;
+    /** Où est la voiture : route, bande, confiance (mode test). */
+    static volatile String laneInfo = "";
+
+    /** Oublie la route et la bande (la voiture a été déplacée : tests). */
+    static void resetTracker() { synchronized (trackLock) { if (tracker != null) tracker.reset(); } }
+
+    /** Route et bande de cette position, ou null (données de navigation absentes, parking, erreur). Fil de la carte. */
+    private static Tracker.Out track(Fix f) {
+        if (trackErrors >= 5) return null;
+        synchronized (trackLock) {
+            try {
+                NavGraph g = App.I.navData.graph();
+                if (g == null) return null;
+                if (tracker == null || trackGraph != g) {
+                    tracker = new Tracker(g, App.I.lanes());
+                    trackGraph = g;
+                }
+                tracker.setRoute(f.route == null ? null : f.route.edges);
+                Tracker.Out o = tracker.fix(f.t, f.lat, f.lon, f.mps, f.head, f.acc, aheadM(f.mps));
+                if (o != null) {
+                    int e = o.state >> 1;
+                    o.name = g.name(e);
+                    o.limit = g.limit(e, o.state & 1);
+                    laneInfo = String.format(Locale.FRANCE, "bande %d sur %d (depuis la droite), sûr à %.0f %%%s · erreur du GPS apprise %.1f m ± %.1f", o.lanes - o.lane, o.lanes,
+                            100 * o.sure, o.info.known ? "" : ", nombre de bandes supposé", Math.hypot(tracker.lane.biasE, tracker.lane.biasN), tracker.lane.biasSd);
+                } else laneInfo = "hors des routes connues";
+                return o;
+            } catch (Throwable t) {
+                // le suivi précis s'arrête après plusieurs erreurs : l'ancien collage sur la route prend le relais
+                trackErrors++;
+                CrashLog.soft("route et bande", t);
+                tracker = null;
+                return null;
+            }
+        }
+    }
+
     private final Runnable snapJob = new Runnable() {
         @Override public void run() {
-            final double[] f;
-            final boolean measured, bOk;
+            final Fix f;
             synchronized (pendingLock) {
                 f = pending;
                 pending = null;
-                measured = pendingMeasured;
-                bOk = pendingBearingOk;
             }
             if (f == null || destroyed) return;
+            final Tracker.Out o = track(f);
             RoadSnap.Result r = null;
-            try {
-                if (snap == null) {
-                    readFile = new MapFile(file(App.I), "fr");
-                    snap = new RoadSnap(readFile);
-                }
-                boolean moving = f[3] >= Glide.HEAD_MPS && bOk;
-                r = snap.snap(f[1], f[2], f[4], moving, f[5]);
-            } catch (Throwable ignored) { }
+            if (o == null) {
+                try {
+                    if (snap == null) {
+                        readFile = new MapFile(file(App.I), "fr");
+                        snap = new RoadSnap(readFile);
+                    }
+                    r = snap.snap(f.lat, f.lon, f.bearing, f.mps >= Glide.HEAD_MPS && f.bearingOk, f.acc);
+                } catch (Throwable ignored) { }
+            }
             final RoadSnap.Result res = r;
-            if (res != null && res.name != null && !res.name.isEmpty()) {
-                snapName = res.name;
+            String name = o != null ? o.name : res != null ? res.name : null;
+            if (name != null && !name.isEmpty()) {
+                snapName = name;
                 snapNameAt = android.os.SystemClock.uptimeMillis();
             }
             App.I.main.post(new Runnable() {
                 @Override public void run() {
                     if (!on()) return;
                     try {
-                        place(f, res, measured, bOk);
+                        if (o != null) placeLane(f, o);
+                        else place(f, res);
                     } catch (Throwable t) {
                         // itinéraire ou route en erreur : la voiture continue sur la position GPS brute
                         CrashLog.soft("carte (collage sur la route)", t);
-                        try { glide.onFix(f[0], f[1], f[2], f[3], measured, f[4], bOk, null, null); } catch (Throwable ignored) { }
+                        try { raw(f); } catch (Throwable ignored) { }
                     }
                     startAnimation();
                 }
@@ -389,27 +453,47 @@ final class MiniMap {
         }
     };
 
-    private void place(double[] f, RoadSnap.Result res, boolean measured, boolean bOk) {
+    /** Position GPS telle quelle. */
+    private void raw(Fix f) {
+        if (three != null) three.render().setNear(null, null, 0);
+        glide.onFix(f.t, f.lat, f.lon, f.mps, f.measured, f.bearing, f.bearingOk, null, null, false, 0, f.lag, f.accel, Double.NaN);
+    }
+
+    /** La voiture au milieu de sa bande, sur la route trouvée. */
+    private void placeLane(Fix f, Tracker.Out o) {
+        snapped++;
+        Nav nav = App.I.nav;
+        boolean same = f.route != null && nav.active && nav.route == f.route;
+        nav.matched(o.lat, o.lon, o.head, f.mps, o.onRoute, same, o.limit);
+        glide.onFix(f.t, o.lat, o.lon, f.mps, true, o.head, true, o.pathLat, o.pathLon, o.onRoute, o.start, f.lag, f.accel, o.gate);
+        if (three != null) {
+            if (same && o.onRoute) three.render().setNear(o.pathLat, o.pathLon, o.jump);
+            else three.render().setNear(null, null, 0);
+        }
+    }
+
+    /** Sans les données de navigation : collage sur la route de la carte (ou sur l'itinéraire). */
+    private void place(Fix f, RoadSnap.Result res) {
+        if (three != null) three.render().setNear(null, null, 0);
         // navigation en cours : la voiture suit l'itinéraire prévu (elle tourne là où il tourne)
         // (d'après la position GPS elle-même : une autre route toute proche ne « vole » pas la voiture)
-        double[][] np = f[3] >= Glide.STOP_MPS ? App.I.nav.pathAhead(f[1], f[2], aheadM(f[3]), bOk ? f[4] : Double.NaN) : null;
+        double[][] np = f.mps >= Glide.STOP_MPS ? App.I.nav.pathAhead(f.lat, f.lon, aheadM(f.mps), f.bearingOk ? f.bearing : Double.NaN) : null;
         // nettement plus près d'une autre route que de l'itinéraire : la voiture a pris un autre
         // chemin, on la montre tout de suite sur la route où elle est vraiment
         // (plus tôt si le cap du GPS dit aussi qu'on ne va pas dans le sens de l'itinéraire : virage pas pris)
         if (np != null && res != null) {
             double d = App.I.nav.aheadD;
-            if (res.dist + 10 < d || (d > 5 && res.dist + 3 < d && bOk && f[3] > 3 && Math.abs(Glide.wrap(startHeading(np) - f[4])) > 50)) np = null;
+            if (res.dist + 10 < d || (d > 5 && res.dist + 3 < d && f.bearingOk && f.mps > 3 && Math.abs(Glide.wrap(startHeading(np) - f.bearing)) > 50)) np = null;
         }
         if (np != null) {
             snapped++;
-            glide.onFix(f[0], np[0][0], np[1][0], f[3], measured, f[4], bOk, np[0], np[1], true);
+            glide.onFix(f.t, np[0][0], np[1][0], f.mps, f.measured, f.bearing, f.bearingOk, np[0], np[1], true, 0, f.lag, f.accel, Double.NaN);
         } else if (res != null) {
             snapped++;
-            glide.onFix(f[0], res.lat, res.lon, f[3], measured, f[4], bOk,
-                    f[3] >= Glide.STOP_MPS ? res.pathLat : null, f[3] >= Glide.STOP_MPS ? res.pathLon : null);
-        } else {
-            glide.onFix(f[0], f[1], f[2], f[3], measured, f[4], bOk, null, null);
-        }
+            boolean go = f.mps >= Glide.STOP_MPS;
+            glide.onFix(f.t, res.lat, res.lon, f.mps, f.measured, f.bearing, f.bearingOk,
+                    go ? res.pathLat : null, go ? res.pathLon : null, false, 0, f.lag, f.accel, Double.NaN);
+        } else raw(f);
     }
 
     /** Direction (°) du début d'une route (ses premiers mètres). */
@@ -424,7 +508,7 @@ final class MiniMap {
     }
 
     private void startThread() {
-        thread = new HandlerThread("carte", Process.THREAD_PRIORITY_BACKGROUND);
+        thread = new HandlerThread("carte", Process.THREAD_PRIORITY_LESS_FAVORABLE);
         thread.start();
         bgH = new Handler(thread.getLooper());
     }

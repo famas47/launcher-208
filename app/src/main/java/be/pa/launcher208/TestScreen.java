@@ -325,6 +325,14 @@ final class TestScreen extends Screen {
                 return st.isEmpty() ? "pas encore affichée depuis l'allumage" : st;
             }
         }, null, null);
+        check(s, "Route et bande", new Status() {
+            @Override public String get() {
+                String x = MiniMap.laneInfo;
+                Trend v = App.I.trend;
+                return (x.isEmpty() ? "pas encore cherchées depuis l'allumage" + (NavData.available(a) ? "" : " (télécharge la navigation)") : x)
+                        + String.format(java.util.Locale.FRANCE, " · retard du GPS : position %.1f s, vitesse %.1f s%s", v.lagPos, v.lagPos + v.lagMore, v.learned() > 12 ? " (vérifié en roulant)" : "");
+            }
+        }, null, null, 4);
         check(s, "Vue 3D", new Status() {
             @Override public String get() {
                 if (!Data3D.available(a)) return "Non téléchargée (Réglages → Vue 3D)";

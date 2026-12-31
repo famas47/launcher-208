@@ -209,6 +209,10 @@ final class SettingsScreen extends Screen {
                 Widgets.seg(a, new String[]{"Normale", "Rapide", "Très rapide"}, P.speedReact(), new Widgets.IntCb() {
             @Override public void on(int v) { P.put(P.SPEED_REACT, v); }
         })), true);
+        add(s, row("Voiture sur la carte", "Si elle tourne trop tard ou trop tôt",
+                Widgets.seg(a, new String[]{"Moins en avance", "Normale", "Plus en avance"}, Math.max(0, Math.min(2, P.i(P.LAG_POS, 1))), new Widgets.IntCb() {
+            @Override public void on(int v) { P.put(P.LAG_POS, v); }
+        })), true);
         afterVal = U.tv(a, "", 15, Pal.text, 600);
         add(s, row("Activer après le contact", "Même si la vitesse n'arrive pas", valueBtn(afterVal, new Runnable() {
             @Override public void run() {

@@ -26,6 +26,8 @@ final class Tracker {
         double sure;
         double jump;                // la bande vient de changer : de combien (m, + = à droite)
         Lanes.Info info;
+        String name = "";           // nom de la rue et limitation (remplis par la carte)
+        int limit;
     }
 
     static final double BEHIND = 70;

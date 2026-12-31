@@ -84,6 +84,7 @@ final class Nav {
         nextM = next != null ? next.at : 0;
         idx = 0;
         offSince = 0;
+        leftSince = 0;
         wrongWaySince = 0;
         remainingM = r.meters;
         remainingS = r.seconds;
@@ -111,10 +112,38 @@ final class Nav {
         @Override public void onFix(double monoMs, double lat, double lon, float mps, boolean measured, float bearing,
                                     boolean bearingOk, float accuracy) {
             double head = bearingOk ? bearing : Double.NaN;
+            // la position a presque une seconde de retard : la voiture a déjà avancé d'autant
+            Trend v = App.I.trend;
+            double late = Math.max(0, Math.min(3, (System.nanoTime() / 1e6 - monoMs) / 1000 + v.lagPos));
+            leadM = mps > 0 && v.ready() ? v.at(System.nanoTime() / 1e6) * late : 0;
             if (active && route != null) progress(lat, lon, mps, head, accuracy);
             speedLimit(lat, lon, mps, head);
         }
     };
+
+    private double leadM;               // avance de la voiture sur la dernière position GPS (m)
+    private long matchedAt, leftSince;  // route trouvée par la carte (Tracker) ; depuis quand elle n'est plus sur l'itinéraire
+
+    /**
+     * La carte a trouvé la route où roule la voiture (plus sûr que la distance au GPS seule).
+     * @param onRoute  cette route est sur l'itinéraire
+     * @param same     la recherche a été faite avec l'itinéraire actuel
+     * @param road     limitation de vitesse de cette route (0 si inconnue)
+     */
+    void matched(double lat, double lon, double head, double mps, boolean onRoute, boolean same, int road) {
+        long now = SystemClock.uptimeMillis();
+        matchedAt = now;
+        if (P.speedSigns() && mps > 1.5) seenLimit(road);
+        if (!active || arrived || !same) { leftSince = 0; return; }
+        if (onRoute) {
+            leftSince = 0;
+            if (offSince != 0 && offM < 60) offSince = 0;
+        } else if (mps > 2) {
+            // la voiture est sur une autre route depuis 2 s (et vraiment à côté) : nouveau trajet, sans attendre d'être loin
+            if (leftSince == 0) leftSince = now;
+            if (now - leftSince >= 1900 && offM > 12) maybeRecalc(lat, lon, head, now);
+        }
+    }
 
     /** Où en est-on sur l'itinéraire ? (position GPS) */
     void progress(double lat, double lon, float mps, double heading, float accuracy) {
@@ -151,8 +180,14 @@ final class Nav {
             offSince = 0;
             double along = r.cum[bestI] + bestT * (r.cum[bestI + 1] - r.cum[bestI]);
             double alongT = r.cumT[bestI] + bestT * (r.cumT[bestI + 1] - r.cumT[bestI]);
-            remainingM = Math.max(0, r.meters - along);
-            remainingS = Math.max(0, r.seconds - alongT);
+            // place réelle maintenant, et non celle d'il y a une seconde (sauf dans le mauvais sens)
+            double real = along, frac = 0;
+            if (leadM > 0 && wrongWaySince == 0) {
+                real = Math.min(r.meters, along + Math.min(100, leadM));
+                frac = leadM > 0 && mps > 1 ? Math.min(3, (real - along) / mps) : 0;
+            }
+            remainingM = Math.max(0, r.meters - real);
+            remainingS = Math.max(0, r.seconds - alongT - frac);
             if (state.length() > 0 && !recalculating) state = "";
             // dans le mauvais sens sur l'itinéraire (demi-tour) depuis 5 s : nouveau calcul
             if (moving && !Double.isNaN(heading) && r.cum[bestI + 1] - r.cum[bestI] > 1) {
@@ -162,9 +197,10 @@ final class Nav {
                     if (now - wrongWaySince > 5000) maybeRecalc(lat, lon, heading, now);
                 } else wrongWaySince = 0;
             }
-            guide(along, Math.max(mps, 5));
+            guide(real, Math.max(mps, 5));
             double toDest = Math.hypot((dest.lon - lon) * kx, (dest.lat - lat) * ky);
-            if (remainingM < 25 || toDest < 25) {
+            // arrivé : au bout de l'itinéraire (à vol d'oiseau, une rue voisine peut être tout près bien avant), ou arrêté juste à côté
+            if (remainingM < 12 || (mps < 1.5 && (remainingM < 45 || (toDest < 40 && remainingM < 150)))) {
                 arrived = true;
                 arrivedAt = now;
                 arrivedClock = Clock.now();
@@ -306,9 +342,17 @@ final class Nav {
     private int pendingLimit = -1;
     private boolean limitBusy;
 
+    /** Une nouvelle valeur doit être vue deux fois de suite (pas de clignotement aux carrefours). */
+    private void seenLimit(int val) {
+        if (val == limit) pendingLimit = -1;
+        else if (limit == 0 || val == pendingLimit) { limit = val; pendingLimit = -1; }
+        else pendingLimit = val;
+    }
+
     /** Limitation de vitesse de la route où l'on roule (fichier des routes ; itinéraire en priorité). */
     private void speedLimit(final double lat, final double lon, final float mps, final double heading) {
         if (!P.speedSigns()) { limit = 0; return; }
+        if (SystemClock.uptimeMillis() - matchedAt < 3500) return; // la carte connaît déjà la route exacte
         if (limitBusy || !NavData.available(App.I)) return;
         // en navigation, sur l'itinéraire : le tronçon de l'itinéraire où l'on se trouve
         final Router.Route r = active && !arrived && offM < 25 ? route : null;
@@ -342,10 +386,7 @@ final class Nav {
                     @Override public void run() {
                         limitBusy = false;
                         if (val < 0) return; // à l'arrêt : on garde le panneau
-                        // une nouvelle valeur doit être vue deux fois de suite (pas de clignotement aux carrefours)
-                        if (val == limit) pendingLimit = -1;
-                        else if (limit == 0 || val == pendingLimit) { limit = val; pendingLimit = -1; }
-                        else pendingLimit = val;
+                        seenLimit(val);
                     }
                 });
             }

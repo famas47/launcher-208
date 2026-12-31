@@ -55,6 +55,7 @@ final class LocationTracker implements LocationListener {
     private int fixTimesN;
     private float calcKmh;          // vitesse calculée à partir des positions (puce sans vitesse)
     private long bearingAt;         // moment où le cap a été mis à jour
+    double simLag, simLagMore;      // retard du GPS simulé (tests)
     volatile boolean simulating;    // trajet simulé en cours (tests) : le vrai GPS est ignoré
 
     private float savedLag;
@@ -299,8 +300,10 @@ final class LocationTracker implements LocationListener {
             lastSpeedEpoch = l.getTime();
         }
         Trend tr = App.I.trend;
-        tr.lagPos = P.lagPos();
-        if (!simulating && !lagLoaded) { lagLoaded = true; if (savedLag >= 0 && savedLag <= 2.4f) tr.lagMore = savedLag; }
+        tr.lagPos = simulating ? simLag : P.lagPos();
+        if (simulating) tr.lagMore = simLagMore;
+        if (simulating) lagLoaded = false;
+        else if (!lagLoaded) { lagLoaded = true; tr.lagMore = Trend.LAG_MORE; if (savedLag >= 0 && savedLag <= 2.4f) tr.lagMore = savedLag; }
         boolean fine = kmh > 3 && nowUp - bearingAt < 2500;
         tr.fix(mono, l.getLatitude(), l.getLongitude(), kmh / 3.6, doppler, l.hasAccuracy() ? l.getAccuracy() : -1);
         tr.heading(mono, bearing, fine);

@@ -15,8 +15,17 @@ import java.util.Random;
  * les mauvaises disparaissent, les bonnes sont multipliées (filtre à particules). Aucun lien avec Android.
  */
 final class LaneFilter {
-    static double[] K = {1.1, 0.12, 3, 0.7, 0.9, 0.5, 0.35, 0.8, 0.03, 0.12};
-    static { String q = System.getProperty("K"); if (q != null) for (String x : q.split(",")) K[Integer.parseInt(x.split("=")[0])] = Double.parseDouble(x.split("=")[1]); }
+    // Réglages trouvés sur le banc d'essai (outils/tests/Precision.java)
+    private static final double GPS_SD = 1.1; // bruit rapide du GPS (m)
+    private static final double BIAS_WALK = 0.12; // dérive de son erreur (m par racine de seconde)
+    private static final double BIAS_START = 3; // erreur au départ (m)
+    private static final double SIDE_WALK = 0.7; // écart de la voiture dans sa bande
+    private static final double SIDE_HEAD = 0.9; // part du cap dans le changement de bande
+    private static final double LANE_SD = 0.5; // tolérance autour du milieu de la bande (m)
+    private static final double KEEP_1S = 0.35; // mémoire des mesures (elles se ressemblent d'une seconde à l'autre)
+    private static final double NEXT_LANE = 0.8; // bande suivante, en partant de la droite
+    private static final double CHANGE = 0.03; // changements de bande par seconde
+    private static final double SWITCH = 0.12; // avantage demandé pour changer de bande
     private static final int N = 600;
     private final double[] p = new double[N], be = new double[N], bn = new double[N], w = new double[N];
     private final double[] p2 = new double[N], be2 = new double[N], bn2 = new double[N];
@@ -47,8 +56,8 @@ final class LaneFilter {
 
     private void start(Lanes.Info in) {
         for (int i = 0; i < N; i++) {
-            be[i] = K[2] * rnd.nextGaussian();
-            bn[i] = K[2] * rnd.nextGaussian();
+            be[i] = BIAS_START * rnd.nextGaussian();
+            bn[i] = BIAS_START * rnd.nextGaussian();
             w[i] = 1.0 / N;
         }
         init = true;
@@ -80,7 +89,7 @@ final class LaneFilter {
         int r = in.n - 1 - k;
         if (turn > 40) return r == 0 ? 1 : r == 1 ? 0.3 : 0.1;
         if (turn < -40) return k == 0 ? 0.8 : 0.6;
-        return r == 0 ? 1 : r == 1 ? K[7] : K[7] * 0.45;
+        return r == 0 ? 1 : r == 1 ? NEXT_LANE : NEXT_LANE * 0.45;
     }
 
     /**
@@ -103,21 +112,21 @@ final class LaneFilter {
         else if (!in.same(info)) change(in);
         info = in;
         double rx = Math.cos(Math.toRadians(head)), ry = -Math.sin(Math.toRadians(head)); // vers la droite
-        double sg = K[0] + (acc > 8 ? (acc - 8) * 0.15 : 0);
+        double sg = GPS_SD + (acc > 8 ? (acc - 8) * 0.15 : 0);
         double sq = Math.sqrt(dt), sum = 0;
         double lo = in.shared ? in.off - 1.2 : in.leftEdge(), hi = in.shared ? in.off + 1.2 : in.rightEdge();
-        double keep = Math.pow(K[6], dt), decay = Math.exp(-dt / 240);
+        double keep = Math.pow(KEEP_1S, dt), decay = Math.exp(-dt / 240);
         for (int i = 0; i < N; i++) {
             // la voiture se déplace un peu en largeur (davantage si le cap le montre) ; une fois de temps en temps, elle change de bande
-            double d = Double.isNaN(lat) ? 0 : K[4] * Math.max(-1.6, Math.min(1.6, lat)) * dt;
-            p[i] += d + K[3] * sq * rnd.nextGaussian();
-            if (in.n > 1 && mps > 2 && rnd.nextDouble() < K[8] * dt) p[i] += (rnd.nextBoolean() ? 1 : -1) * in.lw * rnd.nextDouble();
-            be[i] = be[i] * decay + K[1] * sq * rnd.nextGaussian();
-            bn[i] = bn[i] * decay + K[1] * sq * rnd.nextGaussian();
+            double d = Double.isNaN(lat) ? 0 : SIDE_HEAD * Math.max(-1.6, Math.min(1.6, lat)) * dt;
+            p[i] += d + SIDE_WALK * sq * rnd.nextGaussian();
+            if (in.n > 1 && mps > 2 && rnd.nextDouble() < CHANGE * dt) p[i] += (rnd.nextBoolean() ? 1 : -1) * in.lw * rnd.nextDouble();
+            be[i] = be[i] * decay + BIAS_WALK * sq * rnd.nextGaussian();
+            bn[i] = bn[i] * decay + BIAS_WALK * sq * rnd.nextGaussian();
             double z = (y - p[i] - be[i] * rx - bn[i] * ry) / sg, q = Math.exp(-0.5 * z * z) + 0.002;
             // au milieu d'une bande la plupart du temps
             int k = lane(in, p[i]);
-            double c = (p[i] - in.center(k)) / K[5];
+            double c = (p[i] - in.center(k)) / LANE_SD;
             q *= keep + (1 - keep) * Math.exp(-0.5 * c * c);
             if (p[i] < lo) q *= Math.pow(0.02, dt);                    // du mauvais côté de la route
             else if (p[i] > hi) q *= Math.pow(0.03, dt);               // sur le trottoir
@@ -163,7 +172,7 @@ final class LaneFilter {
         int cur = in.n - 1 - Math.min(shown, in.n - 1), b = 0;
         for (int k = 1; k < in.n; k++) if (m[k] > m[b]) b = k;
         // changer la bande affichée seulement si c'est net, ou si ça se confirme
-        if (b != cur && m[b] > m[cur] + K[9]) {
+        if (b != cur && m[b] > m[cur] + SWITCH) {
             wantN = want == b ? wantN + 1 : 1;
             want = b;
             if (m[b] > 0.72 || wantN >= 2) { cur = b; want = -1; }

@@ -349,10 +349,11 @@ public class Precision {
         Lanes l;
         @Override public void start(NavGraph g, Lanes l, double a, double b) {
             this.g = g; this.l = l;
-            gl = new Glide(); tr = new Tracker(g, l); v = keep == null ? new Trend() : keep; v.reset(); if (keep == null) { v.lagPos = a; v.lagMore = Trend.LAG_MORE; } last = null;
+            gl = new Glide(); tr = new Tracker(g, l); v = keep == null ? new Trend() : keep; v.reset(); sp.reset(); if (keep == null) { v.lagPos = a; v.lagMore = Trend.LAG_MORE; } last = null;
         }
         @Override public void route(Router.Route r) { this.r = r; tr.setRoute(r == null ? null : r.edges); }
         @Override public void fix(double ms, double lat, double lon, double mps, double b, boolean bOk, double acc) {
+            sp.onFix(ms, mps);
             v.fix(ms, lat, lon, mps, true, acc);
             v.heading(ms, b, bOk);
             double t = ms - v.lagPos * 1000, vt = mps == 0 ? 0 : v.at(t);
@@ -368,7 +369,14 @@ public class Precision {
             o[0] = rd[0]; o[1] = rd[1]; o[2] = rd[2];
             return true;
         }
-        @Override public double speed(double ms) { return v.at(ms); }
+        Speedo sp = new Speedo();
+        /** Comme App.speedNow. */
+        @Override public double speed(double ms) {
+            double calm = sp.mps(ms);
+            if (calm < 0 || !v.ready()) return calm;
+            double k = Math.max(0, Math.min(1, (Math.abs(v.accel(ms - 1500)) - 0.25) / 0.45));
+            return v.stopped() ? 0 : (1 - k) * calm + k * v.at(ms);
+        }
         @Override public String info() { return String.format(Locale.ROOT, "biais %.1f %.1f ±%.1f, écart des retards %.2f s (%.0f)", tr.lane.biasE, tr.lane.biasN, tr.lane.biasSd, v.lagMore, v.learned()); }
     }
 }

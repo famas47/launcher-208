@@ -224,9 +224,11 @@ final class DriveSim {
     }
 
     /** Vraie position au temps t (s) : x, y, direction x, direction y, vitesse. */
+    private static final double SIDE = 1.6;
+
     private double[] truth(double t) {
-        if (t >= tEnd) { double[] p = at(S[S.length - 1]); return new double[]{p[0], p[1], p[2], p[3], 0}; }
-        if (t <= 0) { double[] p = at(0); return new double[]{p[0], p[1], p[2], p[3], 0}; }
+        if (t >= tEnd) { double[] p = at(S[S.length - 1]); return new double[]{p[0] + p[3] * SIDE, p[1] - p[2] * SIDE, p[2], p[3], 0}; }
+        if (t <= 0) { double[] p = at(0); return new double[]{p[0] + p[3] * SIDE, p[1] - p[2] * SIDE, p[2], p[3], 0}; }
         int i = 1;
         int lo = 1, hi = T.length - 1;
         while (lo < hi) { int m = (lo + hi) / 2; if (T[m] < t) lo = m + 1; else hi = m; }
@@ -234,7 +236,8 @@ final class DriveSim {
         double r = (t - T[i - 1]) / (T[i] - T[i - 1]);
         double s = S[i - 1] + (S[i] - S[i - 1]) * r, v = V[i - 1] + (V[i] - V[i - 1]) * r;
         double[] p = at(s);
-        return new double[]{p[0], p[1], p[2], p[3], v};
+        // la voiture roule à droite de la ligne de la carte
+        return new double[]{p[0] + p[3] * SIDE, p[1] - p[2] * SIDE, p[2], p[3], v};
     }
 
     private void go() {
@@ -242,6 +245,10 @@ final class DriveSim {
         App.I.simSpeed = -1;
         App.I.loc.simulating = true;
         App.I.loc.resetJumps();
+        // retard du GPS simulé ; « lent » : comme dans la voiture (vitesse encore plus en retard que la position)
+        App.I.loc.simLag = lagMs > 0 ? lagMs / 1000.0 : 0;
+        App.I.loc.simLagMore = lagMs > 0 && !nmea ? 1.2 : 0;
+        MiniMap.resetTracker();
         App.I.speedo.react(P.speedReact());
         App.I.speedo.reset();
         t0Ns = System.nanoTime();
@@ -281,10 +288,11 @@ final class DriveSim {
             l.setLongitude(lon0 + (tr[0] + nx) / kx);
             l.setTime(System.currentTimeMillis() - 150);
             if (Build.VERSION.SDK_INT >= 17) l.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos() - 150_000_000L);
-            double v = Math.max(0, tr[4] + rnd.nextGaussian() * 0.3);
+            double[] late = App.I.loc.simLagMore > 0 ? truth(t - App.I.loc.simLagMore) : tr; // vitesse et cap plus anciens
+            double v = Math.max(0, late[4] + rnd.nextGaussian() * 0.3);
             if (v < 0.4) v = 0;
             l.setSpeed((float) v);
-            if (tr[4] > 1.5) l.setBearing((float) Glide.norm(Math.toDegrees(Math.atan2(tr[2], tr[3])) + rnd.nextGaussian() * 3));
+            if (late[4] > 1.5) l.setBearing((float) Glide.norm(Math.toDegrees(Math.atan2(late[2], late[3])) + rnd.nextGaussian() * 3));
             l.setAccuracy(5f);
             if (panne == PANNE_TUNNEL && t >= gapFrom && t < gapTo) {
                 // dans le tunnel : aucune position
@@ -341,7 +349,7 @@ final class DriveSim {
             if (tNow > nextSpeedT && tNow < tEnd) {
                 // 10 fois par seconde, comme l'écran : vitesse estimée maintenant contre la vraie
                 nextSpeedT += 0.1;
-                double est = App.I.speedo.mps(System.nanoTime() / 1e6);
+                double est = App.I.speedNow(System.nanoTime() / 1e6);
                 double vt = truth(tNow)[4] * 3.6;
                 if (est >= 0) vErr.add(Math.abs(Math.round(est * 3.6) - vt));
                 // ancienne façon : vitesse du dernier point GPS, chiffre mis à jour chaque seconde

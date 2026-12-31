@@ -119,11 +119,17 @@ public class App extends Application {
     int speedShown() {
         float s = simSpeed;
         if (s >= 0) return (int) Math.round(Speedo.dash(s, P.speedOffset()));
-        double now = System.nanoTime() / 1e6, calm = speedo.mps(now);
-        if (calm < 0 || !trend.ready()) return speedo.shown(calm, now, P.speedOffset());
+        double now = System.nanoTime() / 1e6;
+        return speedo.shown(speedNow(now), now, P.speedOffset());
+    }
+
+    /** Vitesse de la voiture maintenant (m/s), malgré le retard du GPS ; négative si inconnue. */
+    double speedNow(double now) {
+        double calm = speedo.mps(now);
+        if (calm < 0 || !trend.ready()) return calm;
         // vitesse stable : la moyenne, bien calme ; accélération ou freinage : la vitesse prévue maintenant
         double k = Math.max(0, Math.min(1, (Math.abs(trend.accel(now - 1500)) - 0.25) / 0.45));
-        return speedo.shown(trend.stopped() ? 0 : (1 - k) * calm + k * trend.at(now), now, P.speedOffset());
+        return trend.stopped() ? 0 : (1 - k) * calm + k * trend.at(now);
     }
 
     /** Enregistre un récepteur d'annonces, compatible avec toutes les versions d'Android. */
